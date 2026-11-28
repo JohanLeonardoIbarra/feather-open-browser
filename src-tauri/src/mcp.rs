@@ -54,8 +54,15 @@ fn actions_schema() -> Value {
     "oneOf": [
       { "type": "object", "additionalProperties": false, "required": ["type", "url"],
         "properties": { "type": { "const": "navigate" }, "url": { "type": "string", "minLength": 1, "maxLength": 4096 } } },
-      { "type": "object", "additionalProperties": false, "required": ["type", "ref"],
-        "properties": { "type": { "const": "click" }, "ref": { "$ref": "#/$defs/clickRef" } } },
+      { "type": "object", "additionalProperties": false, "required": ["type"],
+        "properties": {
+          "type": { "const": "click" },
+          "ref": { "$ref": "#/$defs/clickRef" },
+          "selector": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "text": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "x": { "type": "number", "minimum": 0, "maximum": 10000 },
+          "y": { "type": "number", "minimum": 0, "maximum": 10000 }
+        } },
       { "type": "object", "additionalProperties": false, "required": ["type", "ref", "value"],
         "properties": { "type": { "const": "fill" }, "ref": { "$ref": "#/$defs/clickRef" }, "value": { "type": "string", "maxLength": 100000 } } },
       { "type": "object", "additionalProperties": false, "required": ["type", "key"],
@@ -129,11 +136,36 @@ pub fn tool_definitions() -> Vec<Value> {
       &format!("List Personal and agent Spaces with their tabs. {PAGE_UNTRUSTED}"),
       json!({ "type": "object", "properties": {} }), true, false, true),
     tool("browser_create_space", "Create agent Space",
-      "Create a temporary, isolated agent Space. Optionally navigate immediately to a URL and receive the initial navigation status and snapshot. Set ignoreCertErrors only after user confirmation for internal/VPN sites with self-signed certificates.",
+      "Create a temporary, isolated agent Space. Optionally navigate immediately to a URL (and set a responsive mobile viewport) and receive the initial navigation status and snapshot. Set ignoreCertErrors only after user confirmation for internal/VPN sites with self-signed certificates.",
       json!({ "type": "object", "additionalProperties": false, "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 48 },
         "url": { "type": "string", "minLength": 1, "maxLength": 4096 },
-        "ignoreCertErrors": { "type": "boolean" }
+        "ignoreCertErrors": { "type": "boolean" },
+        "viewport": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["width", "height"],
+          "properties": {
+            "width": { "type": "number", "minimum": 240, "maximum": 2560 },
+            "height": { "type": "number", "minimum": 280, "maximum": 2560 },
+            "topInset": { "type": "number", "minimum": 0, "maximum": 120 },
+            "bottomInset": { "type": "number", "minimum": 0, "maximum": 120 },
+            "deviceName": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "isMobile": { "type": "boolean" }
+          }
+        }
+      } }), false, false, false),
+    tool("browser_set_viewport", "Set responsive device viewport",
+      "Simulate a mobile/responsive device viewport on a Space, accounting for device width/height, camera cutout/status bar (topInset), and Android/system navigation bar (bottomInset). Pass reset: true to restore full desktop viewport.",
+      json!({ "type": "object", "additionalProperties": false, "required": ["spaceId"], "properties": {
+        "spaceId": uuid_schema(),
+        "width": { "type": "number", "minimum": 240, "maximum": 2560 },
+        "height": { "type": "number", "minimum": 280, "maximum": 2560 },
+        "topInset": { "type": "number", "minimum": 0, "maximum": 120 },
+        "bottomInset": { "type": "number", "minimum": 0, "maximum": 120 },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "isMobile": { "type": "boolean" },
+        "reset": { "type": "boolean" }
       } }), false, false, false),
     tool("browser_close_space", "Close agent Space",
       "Close an agent Space and permanently clear its cookies and site data. Obtain user confirmation first.",
@@ -176,9 +208,15 @@ pub fn tool_definitions() -> Vec<Value> {
         "includeAttributes": { "type": "boolean" } } }),
       true, false, true),
     tool("browser_click", "Click page element",
-      &format!("Click an element by ref from the latest snapshot, wait for triggered network/HTMX updates to settle, and return a fresh snapshot. {PAGE_UNTRUSTED}"),
-      json!({ "type": "object", "additionalProperties": false, "required": ["spaceId", "tabId", "ref"], "properties": {
-        "spaceId": uuid_schema(), "tabId": uuid_schema(), "ref": click_ref_schema() } }),
+      &format!("Click an element by ref from the latest snapshot, CSS selector, visible text, or coordinates (x, y) — including non-standard clickable elements like div, span, or p — wait for triggered network/HTMX updates to settle, and return a fresh snapshot. {PAGE_UNTRUSTED}"),
+      json!({ "type": "object", "additionalProperties": false, "required": ["spaceId", "tabId"], "properties": {
+        "spaceId": uuid_schema(), "tabId": uuid_schema(),
+        "ref": click_ref_schema(),
+        "selector": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "x": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "y": { "type": "number", "minimum": 0, "maximum": 10000 }
+      } }),
       false, false, false),
     tool("browser_fill", "Fill page field",
       &format!("Set a text field or contenteditable element by ref from the latest snapshot, then return a fresh snapshot. {PAGE_UNTRUSTED}"),
@@ -238,12 +276,21 @@ pub fn tool_definitions() -> Vec<Value> {
       json!({ "type": "object", "additionalProperties": false, "required": ["spaceId", "tabId"], "properties": {
         "spaceId": uuid_schema(), "tabId": uuid_schema(), "limit": { "type": "integer", "minimum": 1, "maximum": 200 } } }),
       true, false, false),
+    tool("browser_agent_status", "Set agent lock status",
+      "Update whether the agent is actively working (locks page interaction with the agent overlay), waiting for user intervention (unlocks page), or idle (unlocks page).",
+      json!({ "type": "object", "additionalProperties": false, "required": ["spaceId", "state"], "properties": {
+        "spaceId": uuid_schema(),
+        "state": { "type": "string", "enum": ["working", "needs_user", "idle"] },
+        "reason": { "type": "string" },
+        "agentBrand": { "type": "string" }
+      } }),
+      false, true, false),
   ]
 }
 
 fn server_instructions() -> String {
   format!(
-    "Control the user's local Feather Open Browser app. {PAGE_UNTRUSTED} Ask for confirmation before closing a Space, since that deletes its site data. Ask before consequential website actions such as sending, purchasing, submitting, or accepting untrusted TLS certificates."
+    "Control the user's local Feather Open Browser app. {PAGE_UNTRUSTED} While you work on a Space, user interaction on the page is locked automatically. Call browser_agent_status with state='needs_user' whenever user intervention is needed (e.g. login, CAPTCHA, manual step) or state='idle' when finished. Ask for confirmation before closing a Space, since that deletes its site data. Ask before consequential website actions such as sending, purchasing, submitting, or accepting untrusted TLS certificates."
   )
 }
 
@@ -269,6 +316,17 @@ pub fn dispatch(mgr: &SpaceManagerHandle, body: Value) -> (u16, Option<Value>) {
       } else {
         LATEST_PROTOCOL_VERSION.to_string()
       };
+      if let Some(client_name) = params
+        .get("clientInfo")
+        .and_then(|c| c.get("name"))
+        .and_then(|v| v.as_str())
+      {
+        let handle = tauri::async_runtime::handle();
+        handle.block_on(async {
+          let mut m = mgr.lock().await;
+          m.set_default_agent_brand(client_name);
+        });
+      }
       let result = json!({
         "protocolVersion": protocol_version,
         "capabilities": { "tools": { "listChanged": false } },
@@ -290,7 +348,15 @@ pub fn dispatch(mgr: &SpaceManagerHandle, body: Value) -> (u16, Option<Value>) {
       let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
       let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
       let handle = tauri::async_runtime::handle();
-      let result = handle.block_on(async { call_tool(mgr, &name, arguments).await });
+      let result = handle.block_on(async {
+        if name != "browser_agent_status" && name != "browser_close_space" {
+          if let Some(sid) = arguments.get("spaceId").and_then(|v| v.as_str()) {
+            let mut m = mgr.lock().await;
+            m.mark_agent_activity(sid, None);
+          }
+        }
+        call_tool(mgr, &name, arguments).await
+      });
       (200, Some(success_response(&id, result)))
     }
     _ => {
@@ -387,9 +453,15 @@ async fn call_tool(mgr: &SpaceManagerHandle, name: &str, args: Value) -> Value {
     "browser_create_space" => {
       let target_url = opt_arg("url");
       let ignore_cert_errors = opt_bool("ignoreCertErrors").unwrap_or(false);
+      let viewport = args
+        .get("viewport")
+        .and_then(|v| serde_json::from_value::<crate::state::ViewportConfig>(v.clone()).ok());
       async {
-        let (space, tab, nav) =
+        let (mut space, tab, nav) =
           SpaceManager::create_space_with_options(mgr, opt_arg("name"), target_url, ignore_cert_errors).await?;
+        if let Some(vp) = viewport {
+          space = SpaceManager::set_viewport(mgr, &space.id, Some(vp)).await?;
+        }
         let snapshot = SpaceManager::snapshot(mgr, &space.id, &tab.id).await.ok();
         Ok::<Value, String>(json!({
           "space": space,
@@ -397,6 +469,37 @@ async fn call_tool(mgr: &SpaceManagerHandle, name: &str, args: Value) -> Value {
           "navigation": nav,
           "snapshot": snapshot
         }))
+      }
+      .await
+    }
+    "browser_set_viewport" => {
+      let space_id = arg("spaceId");
+      let reset = opt_bool("reset").unwrap_or(false);
+      let device_name = opt_arg("deviceName");
+      let is_mobile_opt = opt_bool("isMobile");
+      async {
+        let viewport = if reset {
+          None
+        } else {
+          let width = args
+            .get("width")
+            .and_then(|v| v.as_f64())
+            .ok_or_else(|| "Se requiere 'width' (o 'reset: true').".to_string())?;
+          let height = args
+            .get("height")
+            .and_then(|v| v.as_f64())
+            .ok_or_else(|| "Se requiere 'height' (o 'reset: true').".to_string())?;
+          Some(crate::state::ViewportConfig {
+            width,
+            height,
+            top_inset: args.get("topInset").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            bottom_inset: args.get("bottomInset").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            device_name,
+            is_mobile: is_mobile_opt.unwrap_or(width <= 600.0),
+          })
+        };
+        let space = SpaceManager::set_viewport(mgr, &space_id, viewport).await?;
+        Ok::<Value, String>(json!({ "space": space }))
       }
       .await
     }
@@ -471,7 +574,16 @@ async fn call_tool(mgr: &SpaceManagerHandle, name: &str, args: Value) -> Value {
     "browser_click" | "browser_fill" | "browser_press" | "browser_wait" | "browser_back"
     | "browser_forward" | "browser_reload" | "browser_run_actions" => {
       let actions = match name {
-        "browser_click" => json!([{ "type": "click", "ref": args.get("ref") }]),
+        "browser_click" => {
+          let mut action = serde_json::Map::new();
+          action.insert("type".into(), json!("click"));
+          for key in ["ref", "selector", "text", "x", "y"] {
+            if let Some(val) = args.get(key) {
+              action.insert(key.into(), val.clone());
+            }
+          }
+          json!([Value::Object(action)])
+        }
         "browser_fill" => json!([{ "type": "fill", "ref": args.get("ref"), "value": args.get("value") }]),
         "browser_press" => match args.get("ref") {
           Some(reference) => json!([{ "type": "press", "key": args.get("key"), "ref": reference }]),
@@ -517,6 +629,17 @@ async fn call_tool(mgr: &SpaceManagerHandle, name: &str, args: Value) -> Value {
     }
     "browser_network_requests" => {
       SpaceManager::get_network_requests(mgr, &arg("spaceId"), &arg("tabId"), opt_num("limit")).await
+    }
+    "browser_agent_status" => {
+      SpaceManager::set_agent_state(
+        mgr,
+        &arg("spaceId"),
+        &arg("state"),
+        opt_arg("reason"),
+        opt_arg("agentBrand"),
+      )
+      .await
+      .map(|space| json!({ "space": space }))
     }
     _ => Err(format!("Herramienta MCP desconocida: {name}")),
   };

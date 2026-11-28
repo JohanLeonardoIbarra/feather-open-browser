@@ -1,12 +1,10 @@
 {
   "mcpServers": {
-    "open-browser": {
-      "command": "node",
-      "args": [
-        "/home/johan/projects/agent-browser/scripts/mcp-server.mjs"
-      ],
-      "env": {
-        "PATH": "/home/johan/.local/share/nvm/v24.22.1/bin:/home/johan/.local/bin:/usr/local/bin:/usr/bin:/bin"
+    "feather-open-browser": {
+      "type": "http",
+      "url": "http://127.0.0.1:19222/mcp",
+      "headers": {
+        "Authorization": "Bearer 5a5970b72480491f92fad34167de3f65ace07891123840f2b70659274b2a394e"
       }
     }
   }

@@ -24,6 +24,19 @@
           <span id="agent-indicator-label">En espera</span>
         </div>
         <span id="api-status" class="api-status"><span class="api-light"></span><span>API local</span></span>
+        <button id="pip-toggle" class="icon-button" type="button" hidden title="Mini ventana flotante (solo Windows)" aria-label="Mini ventana flotante">
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <rect x="2.5" y="4" width="15" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+            <rect x="9.5" y="9" width="6.5" height="5" rx="1" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+        <button id="history" class="icon-button" type="button" title="Historial de acciones" aria-label="Historial de acciones">
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path fill="none" stroke="currentColor" stroke-width="1.5" d="M3.5 10a6.5 6.5 0 1 1 1.9 4.6"/>
+            <path fill="none" stroke="currentColor" stroke-width="1.5" d="M3.5 6.5v3.5H7"/>
+            <path fill="none" stroke="currentColor" stroke-width="1.5" d="M10 6.5V10l2.4 1.6"/>
+          </svg>
+        </button>
         <button id="settings" class="icon-button" type="button" title="Configuración del agente (MCP y Skill)" aria-label="Configuración del agente">
           <svg viewBox="0 0 20 20" aria-hidden="true">
             <circle cx="10" cy="10" r="2.6" fill="none" stroke="currentColor" stroke-width="1.5"/>
@@ -31,10 +44,6 @@
           </svg>
         </button>
         <div class="window-controls">
-          <button id="win-close" class="window-button window-button-danger" type="button" title="Cerrar" aria-label="Cerrar ventana">
-            <svg class="win-icon-default" viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 5.5 9 9m0-9-9 9"/></svg>
-            <svg class="win-icon-mac" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
-          </button>
           <button id="win-minimize" class="window-button" type="button" title="Minimizar" aria-label="Minimizar">
             <svg class="win-icon-default" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg>
             <svg class="win-icon-mac" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8"/></svg>
@@ -42,6 +51,10 @@
           <button id="win-maximize" class="window-button" type="button" title="Maximizar" aria-label="Maximizar">
             <svg class="win-icon-default" viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="1.5"/></svg>
             <svg class="win-icon-mac" viewBox="0 0 12 12" aria-hidden="true"><path d="M7 2h3v3M5 10H2V7M10 2L6.5 5.5M2 10l3.5-3.5"/></svg>
+          </button>
+          <button id="win-close" class="window-button window-button-danger" type="button" title="Cerrar" aria-label="Cerrar ventana">
+            <svg class="win-icon-default" viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 5.5 9 9m0-9-9 9"/></svg>
+            <svg class="win-icon-mac" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
           </button>
         </div>
       </div>
@@ -52,6 +65,10 @@
             <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="8" width="12" height="9" rx="2"/><path d="M7 8V5a3 3 0 0 1 6 0v3"/></svg>
           </span>
           <span id="url-text" class="url-text">about:blank</span>
+        </div>
+        <div id="viewport-toggle" class="viewport-toggle" hidden role="group" aria-label="Modo de vista">
+          <button id="view-web" class="viewport-btn" type="button">Web</button>
+          <button id="view-mobile" class="viewport-btn" type="button">Móvil</button>
         </div>
         <button id="reload" class="icon-button" type="button" title="Recargar vista" aria-label="Recargar">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 7a6.5 6.5 0 0 0-11.2-1.5L3 8m0-4v4h4M4 13a6.5 6.5 0 0 0 11.2 1.5L17 12m0 4v-4h-4"/></svg>
@@ -86,6 +103,22 @@
       </div>
     </main>
 
+    <div id="device-backdrop" class="device-backdrop" hidden>
+      <div id="device-frame" class="device-frame">
+        <div id="device-top-bar" class="device-top-bar">
+          <span class="device-time">12:00</span>
+          <span class="device-camera-hole" aria-hidden="true"></span>
+          <span id="device-label" class="device-label"></span>
+        </div>
+        <div class="device-screen-spacer"></div>
+        <div id="device-bottom-bar" class="device-bottom-bar" aria-hidden="true">
+          <span class="android-nav-icon">◁</span>
+          <span class="android-nav-icon">○</span>
+          <span class="android-nav-icon">▢</span>
+        </div>
+      </div>
+    </div>
+
     <div id="settings-modal" class="settings-modal" hidden role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div class="settings-backdrop" data-settings-close></div>
       <div class="settings-card">
@@ -116,6 +149,47 @@
         </div>
       </div>
     </div>
+
+    <section id="history-modal" class="history-page" hidden aria-label="Historial de acciones">
+      <div class="history-page-head">
+        <div>
+          <h2 id="history-title">Historial de acciones</h2>
+          <p class="settings-subtitle">Últimos 20 registros ejecutados. Copia los pasos para convertirlos a Playwright u otro framework.</p>
+        </div>
+        <button class="copy-button" type="button" data-history-close aria-label="Volver al navegador">Volver al navegador</button>
+      </div>
+      <div class="history-layout">
+        <div id="history-sessions" class="history-sessions" role="list" aria-label="Registros recientes"></div>
+        <div id="history-detail" class="history-detail">
+          <div class="history-detail-head">
+            <div>
+              <div id="history-detail-title" class="history-detail-title">Selecciona un registro</div>
+              <div id="history-detail-url" class="history-detail-url"></div>
+            </div>
+            <button id="copy-history-actions" class="copy-button" type="button" disabled>Copiar acciones</button>
+          </div>
+          <div id="history-actions-list" class="history-actions-list"></div>
+          <div id="history-screenshots" class="history-screenshots" hidden>
+            <div class="history-screenshots-title">Capturas realizadas</div>
+            <div id="history-screenshots-grid" class="history-screenshots-grid"></div>
+          </div>
+        </div>
+      </div>
+      <div id="history-lightbox" class="history-lightbox" hidden>
+        <div class="history-lightbox-head">
+          <span id="history-lightbox-caption" class="history-lightbox-caption"></span>
+          <div class="history-lightbox-controls">
+            <button id="history-zoom-out" class="copy-button history-zoom-btn" type="button" title="Alejar" aria-label="Alejar">−</button>
+            <button id="history-zoom-reset" class="copy-button history-zoom-btn" type="button" title="Ajustar a la vista">Ajustar</button>
+            <button id="history-zoom-in" class="copy-button history-zoom-btn" type="button" title="Acercar" aria-label="Acercar">+</button>
+            <button id="history-lightbox-close" class="copy-button" type="button">Volver</button>
+          </div>
+        </div>
+        <div id="history-lightbox-stage" class="history-lightbox-stage">
+          <img id="history-lightbox-img" alt="Vista ampliada de captura" />
+        </div>
+      </div>
+    </section>
 
     <script src="./tauri-bridge.js"></script>
     <script type="module" src="./renderer.js"></script>

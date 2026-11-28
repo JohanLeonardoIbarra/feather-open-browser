@@ -1,10 +1,45 @@
 import { createServer } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { normalizeNavigationTarget } from '../browser/navigation.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
+export const DEFAULT_AGENT_API_PORT = 19222;
+
+function resolveStartPort() {
+  for (const key of ['FEATHER_OPEN_BROWSER_PORT', 'OPEN_BROWSER_PORT']) {
+    const raw = process.env[key];
+    if (!raw) continue;
+    const parsed = Number.parseInt(raw.trim(), 10);
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+      return parsed;
+    }
+  }
+  return DEFAULT_AGENT_API_PORT;
+}
+
+function listenWithFallback(server, host, startPort) {
+  return new Promise((resolve, reject) => {
+    let port = startPort;
+    const tryListen = () => {
+      const onError = (err) => {
+        if ((err.code === 'EADDRINUSE' || err.code === 'EACCES') && port < 65535) {
+          port += 1;
+          tryListen();
+          return;
+        }
+        reject(err);
+      };
+      server.once('error', onError);
+      server.listen(port, host, () => {
+        server.off('error', onError);
+        resolve();
+      });
+    };
+    tryListen();
+  });
+}
 
 function sendJson(response, status, value) {
   response.writeHead(status, {
@@ -38,11 +73,28 @@ function matchesToken(request, token) {
   return expectedBuffer.length === suppliedBuffer.length && timingSafeEqual(expectedBuffer, suppliedBuffer);
 }
 
+async function loadOrCreateToken(userDataPath) {
+  for (const key of ['FEATHER_OPEN_BROWSER_TOKEN', 'OPEN_BROWSER_TOKEN']) {
+    const envToken = process.env[key]?.trim();
+    if (envToken) return envToken;
+  }
+  const tokenPath = join(userDataPath, 'agent-api.token');
+  try {
+    const existing = (await readFile(tokenPath, 'utf8')).trim();
+    if (existing) return existing;
+  } catch {}
+  const generated = randomBytes(32).toString('hex');
+  await writeFile(tokenPath, generated, { mode: 0o600 });
+  await chmod(tokenPath, 0o600);
+  return generated;
+}
+
 export class AgentApiServer {
-  constructor({ manager, userDataPath }) {
+  constructor({ manager, userDataPath, port }) {
     this.manager = manager;
     this.userDataPath = userDataPath;
-    this.token = randomBytes(32).toString('hex');
+    this.preferredPort = port ?? resolveStartPort();
+    this.token = null;
     this.server = null;
     this.port = null;
     this.configPath = join(userDataPath, 'agent-api.json');
@@ -50,13 +102,11 @@ export class AgentApiServer {
 
   async start() {
     await mkdir(this.userDataPath, { recursive: true });
+    this.token = await loadOrCreateToken(this.userDataPath);
     this.server = createServer((request, response) => {
       void this.handle(request, response);
     });
-    await new Promise((resolve, reject) => {
-      this.server.once('error', reject);
-      this.server.listen(0, '127.0.0.1', resolve);
-    });
+    await listenWithFallback(this.server, '127.0.0.1', this.preferredPort);
     this.port = this.server.address().port;
     await writeFile(this.configPath, JSON.stringify({
       host: '127.0.0.1',

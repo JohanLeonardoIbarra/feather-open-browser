@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:;" />
+    <title>FOB · Mini vista</title>
+    <link rel="stylesheet" href="./tokens.css" />
+    <link rel="stylesheet" href="./pip.css" />
+  </head>
+  <body>
+    <header class="pip-bar">
+      <div class="pip-drag" data-tauri-drag-region>
+        <span id="pip-dot" class="pip-dot standby" data-tauri-drag-region></span>
+        <span id="pip-title" class="pip-title" data-tauri-drag-region>En espera</span>
+      </div>
+      <button id="pip-restore" class="pip-btn" type="button" title="Mostrar ventana principal" aria-label="Restaurar ventana principal">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="5" width="12" height="10" rx="1.8"/><path d="M8 12l4-4m0 0H9m3 0v3"/></svg>
+      </button>
+      <button id="pip-close" class="pip-btn pip-btn-close" type="button" title="Cerrar mini ventana" aria-label="Cerrar mini ventana">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 5.5 9 9m0-9-9 9"/></svg>
+      </button>
+    </header>
+    <main class="pip-stage">
+      <img id="pip-img" alt="Proyección en vivo de Feather Open Browser" hidden />
+      <div id="pip-standby" class="pip-standby">Esperando actividad del agente…</div>
+    </main>
+    <script type="module" src="./pip.js"></script>
+  </body>
+</html>

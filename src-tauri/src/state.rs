@@ -30,6 +30,21 @@ pub struct NavigationStatus {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct ViewportConfig {
+  pub width: f64,
+  pub height: f64,
+  #[serde(default)]
+  pub top_inset: f64,
+  #[serde(default)]
+  pub bottom_inset: f64,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub device_name: Option<String>,
+  #[serde(default)]
+  pub is_mobile: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct SpaceState {
   pub id: String,
   pub name: String,
@@ -38,6 +53,16 @@ pub struct SpaceState {
   pub active_tab_id: Option<String>,
   #[serde(default)]
   pub ignore_cert_errors: bool,
+  #[serde(default)]
+  pub agent_locked: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub agent_brand: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub intervention_reason: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub viewport: Option<ViewportConfig>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub mobile_viewport: Option<ViewportConfig>,
   pub tabs: Vec<TabState>,
 }
 

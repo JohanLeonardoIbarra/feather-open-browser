@@ -49,23 +49,27 @@ export function buildVisualActionScript(action, { fast = false, step = 1, total 
         .ob-cursor-svg {
           width: 24px;
           height: 24px;
-          filter: drop-shadow(0 2px 7px rgba(0, 0, 0, 0.65)) drop-shadow(0 0 10px rgba(0, 240, 255, 0.45));
+          filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.45));
+        }
+        .ob-cursor-path {
+          fill: var(--ob-cursor-fill, #0b0d12);
+          stroke: var(--ob-cursor-stroke, #ffffff);
         }
         .ob-cursor-badge {
           position: absolute;
           left: 22px;
           top: 13px;
-          background: rgba(13, 17, 23, 0.94);
+          background: var(--ob-badge-bg, rgba(11, 13, 18, 0.94));
           backdrop-filter: blur(8px);
-          border: 1px solid #00f0ff;
-          color: #e6edf3;
+          border: 1px solid var(--ob-badge-border, rgba(255, 255, 255, 0.28));
+          color: var(--ob-badge-fg, #f8fafc);
           font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
           font-size: 11px;
           font-weight: 600;
           padding: 3px 9px;
           border-radius: 6px;
           white-space: nowrap;
-          box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5), 0 0 10px rgba(0, 240, 255, 0.25);
+          box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
           pointer-events: none !important;
           line-height: 1.3;
           opacity: 0;
@@ -80,34 +84,34 @@ export function buildVisualActionScript(action, { fast = false, step = 1, total 
         }
         .ob-click-ripple {
           position: fixed;
-          width: 16px;
-          height: 16px;
+          width: 22px;
+          height: 22px;
           border-radius: 50%;
           pointer-events: none !important;
           z-index: 2147483646 !important;
-          border: 2px solid #00f0ff;
-          background: radial-gradient(circle, rgba(0, 240, 255, 0.35) 0%, rgba(0, 240, 255, 0) 70%);
-          box-shadow: 0 0 12px #00f0ff, inset 0 0 8px rgba(0, 240, 255, 0.5);
-          transform: translate(-50%, -50%) scale(0.2);
+          border: 2.5px solid var(--ob-ripple-color, #0b0d12);
+          background: radial-gradient(circle, var(--ob-ripple-glow, rgba(11, 13, 18, 0.25)) 0%, transparent 72%);
+          box-shadow: 0 0 0 2px var(--ob-ripple-halo, rgba(255, 255, 255, 0.9)), 0 0 12px var(--ob-ripple-glow, rgba(11, 13, 18, 0.35));
+          transform: translate(-50%, -50%) scale(0.25);
           opacity: 1;
-          transition: transform 0.38s cubic-bezier(0.1, 0.82, 0.25, 1), opacity 0.38s ease-out;
+          transition: transform 0.52s cubic-bezier(0.1, 0.82, 0.25, 1), opacity 0.52s ease-out;
           will-change: transform, opacity;
         }
         .ob-click-ripple.ob-ripple-expand {
-          transform: translate(-50%, -50%) scale(3.2) !important;
+          transform: translate(-50%, -50%) scale(3.6) !important;
           opacity: 0 !important;
         }
         .ob-cursor-trail {
           position: fixed;
-          width: 7px;
-          height: 7px;
+          width: 6px;
+          height: 6px;
           border-radius: 50%;
           pointer-events: none !important;
           z-index: 2147483645 !important;
-          background: #00f0ff;
-          box-shadow: 0 0 9px rgba(0, 240, 255, 0.85);
+          background: var(--ob-ripple-color, #0b0d12);
+          box-shadow: 0 0 0 1px var(--ob-ripple-halo, rgba(255, 255, 255, 0.65));
           transform: translate(-50%, -50%) scale(1);
-          opacity: 0.7;
+          opacity: 0.55;
           transition: transform 0.3s ease-out, opacity 0.3s ease-out;
           will-change: transform, opacity;
         }
@@ -116,9 +120,9 @@ export function buildVisualActionScript(action, { fast = false, step = 1, total 
           opacity: 0 !important;
         }
         .ob-element-highlight {
-          outline: 2px solid #00f0ff !important;
+          outline: 2px solid var(--ob-ripple-color, #0b0d12) !important;
           outline-offset: 3px !important;
-          box-shadow: 0 0 14px rgba(0, 240, 255, 0.65) !important;
+          box-shadow: 0 0 0 4px var(--ob-ripple-halo, rgba(255, 255, 255, 0.5)) !important;
           transition: outline 0.15s ease, box-shadow 0.15s ease !important;
         }
       \`;
@@ -143,9 +147,8 @@ export function buildVisualActionScript(action, { fast = false, step = 1, total 
       svg.setAttribute('fill', 'none');
 
       const path = document.createElementNS(svgNs, 'path');
+      path.setAttribute('class', 'ob-cursor-path');
       path.setAttribute('d', 'M3 2L3 18.5L7.2 14.3L11.5 22L13.8 20.7L9.5 13.2L15.5 13.2L3 2Z');
-      path.setAttribute('fill', '#00f0ff');
-      path.setAttribute('stroke', '#06121e');
       path.setAttribute('stroke-width', '1.8');
       path.setAttribute('stroke-linejoin', 'round');
 
@@ -164,6 +167,31 @@ export function buildVisualActionScript(action, { fast = false, step = 1, total 
     inner = cursor?.querySelector('.ob-cursor-inner') || null;
     badge = cursor?.querySelector('#__open_browser_cursor_badge') || null;
 
+    try {
+      const parseRgb = (c) => {
+        const m = String(c || '').match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?/i);
+        if (!m) return null;
+        if (m[4] !== undefined && Number(m[4]) === 0) return null;
+        return [Number(m[1]), Number(m[2]), Number(m[3])];
+      };
+      const bgRgb = (document.body && parseRgb(getComputedStyle(document.body).backgroundColor))
+        || (document.documentElement && parseRgb(getComputedStyle(document.documentElement).backgroundColor));
+      const darkPage = bgRgb
+        ? ((0.2126 * bgRgb[0] + 0.7152 * bgRgb[1] + 0.0722 * bgRgb[2]) / 255) < 0.45
+        : Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      const rootStyle = document.documentElement?.style;
+      if (rootStyle) {
+        rootStyle.setProperty('--ob-cursor-fill', darkPage ? '#f8fafc' : '#0b0d12');
+        rootStyle.setProperty('--ob-cursor-stroke', darkPage ? '#0b0d12' : '#ffffff');
+        rootStyle.setProperty('--ob-ripple-color', darkPage ? '#f8fafc' : '#0b0d12');
+        rootStyle.setProperty('--ob-ripple-glow', darkPage ? 'rgba(248, 250, 252, 0.28)' : 'rgba(11, 13, 18, 0.25)');
+        rootStyle.setProperty('--ob-ripple-halo', darkPage ? 'rgba(11, 13, 18, 0.75)' : 'rgba(255, 255, 255, 0.8)');
+        rootStyle.setProperty('--ob-badge-bg', darkPage ? 'rgba(248, 250, 252, 0.95)' : 'rgba(11, 13, 18, 0.94)');
+        rootStyle.setProperty('--ob-badge-fg', darkPage ? '#0b0d12' : '#f8fafc');
+        rootStyle.setProperty('--ob-badge-border', darkPage ? 'rgba(11, 13, 18, 0.28)' : 'rgba(255, 255, 255, 0.24)');
+      }
+    } catch (_) {}
+
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
     const state = window.__openBrowserCursorState = window.__openBrowserCursorState || {
@@ -173,7 +201,6 @@ export function buildVisualActionScript(action, { fast = false, step = 1, total 
     };
 
     const triggerRipple = (x, y) => {
-      if (fast) return;
       const ripple = document.createElement('div');
       ripple.className = 'ob-click-ripple';
       ripple.style.left = x + 'px';
@@ -239,7 +266,7 @@ export function buildVisualActionScript(action, { fast = false, step = 1, total 
 
       showBadge(badgeText);
 
-      if (dist > 4) {
+      if (!document.hidden && dist > 4) {
         // Control point for a gentle organic arc
         const midX = (startX + targetX) / 2;
         const midY = (startY + targetY) / 2;
@@ -256,7 +283,21 @@ export function buildVisualActionScript(action, { fast = false, step = 1, total 
         let lastTrailTime = 0;
 
         await new Promise((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+          };
+          const safetyTimer = setTimeout(finish, duration + 150);
+
           const stepFrame = (now) => {
+            if (settled) return;
+            if (document.hidden) {
+              clearTimeout(safetyTimer);
+              finish();
+              return;
+            }
             const elapsed = now - startTime;
             const progress = Math.min(1, elapsed / duration);
 
@@ -298,7 +339,8 @@ export function buildVisualActionScript(action, { fast = false, step = 1, total 
             if (progress < 1) {
               requestAnimationFrame(stepFrame);
             } else {
-              resolve();
+              clearTimeout(safetyTimer);
+              finish();
             }
           };
           requestAnimationFrame(stepFrame);
@@ -333,22 +375,87 @@ export function buildVisualActionScript(action, { fast = false, step = 1, total 
       return clean.length > 18 ? clean.slice(0, 16) + '…' : clean;
     };
 
+    const isElementVisible = (candidate) => {
+      if (!candidate || !candidate.isConnected) return false;
+      const style = window.getComputedStyle(candidate);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+      const r = candidate.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+
+    const findElementByText = (rawText) => {
+      const needle = String(rawText || '').replace(/\\s+/g, ' ').trim();
+      if (!needle) return null;
+      const needleLower = needle.toLowerCase();
+      const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'PATH']);
+      const exactMatches = [];
+      const partialMatches = [];
+      const nodes = document.body ? document.body.querySelectorAll('*') : [];
+      for (const node of nodes) {
+        if (skipTags.has(node.tagName)) continue;
+        if (typeof node.className === 'string' && node.className.includes('ob-')) continue;
+        if (!isElementVisible(node)) continue;
+        const text = (node.innerText ?? node.textContent ?? '').replace(/\\s+/g, ' ').trim();
+        if (!text) continue;
+        if (text === needle || text.toLowerCase() === needleLower) {
+          exactMatches.push(node);
+        } else if (text.toLowerCase().includes(needleLower)) {
+          partialMatches.push(node);
+        }
+      }
+      const pickDeepest = (list) => {
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          const candidate = list[i];
+          if (!list.some((other) => other !== candidate && candidate.contains(other))) {
+            return candidate;
+          }
+        }
+        return list[0] || null;
+      };
+      return pickDeepest(exactMatches) || pickDeepest(partialMatches);
+    };
+
     // Execution based on action type
     if (action.type === 'click') {
-      const el = window.__openBrowserAgentRefs?.get(action.ref);
+      const hasCoords = typeof action.x === 'number' && typeof action.y === 'number';
+      let el = null;
+      let resolvedByCoordsOnly = false;
+
+      if (action.ref) {
+        el = window.__openBrowserAgentRefs?.get(action.ref) || null;
+      } else if (action.selector) {
+        const matches = Array.from(document.querySelectorAll(action.selector));
+        el = matches.find(isElementVisible) || matches[0] || null;
+      } else if (action.text) {
+        el = findElementByText(action.text);
+      } else if (hasCoords) {
+        el = document.elementFromPoint(action.x, action.y);
+        resolvedByCoordsOnly = true;
+      }
+
       if (!el?.isConnected) return { ok: false, error: 'Elemento no disponible' };
 
       const rect = el.getBoundingClientRect();
       const isOffscreen = rect.top < 0 || rect.bottom > window.innerHeight || rect.left < 0 || rect.right > window.innerWidth;
-      if (isOffscreen) {
+      if (isOffscreen && !resolvedByCoordsOnly) {
         el.scrollIntoView({ behavior: fast ? 'auto' : 'smooth', block: 'center', inline: 'nearest' });
         if (!fast) await wait(120);
       }
 
       const freshRect = el.getBoundingClientRect();
-      const x = Math.max(4, Math.min(window.innerWidth - 8, freshRect.left + freshRect.width / 2));
-      const y = Math.max(4, Math.min(window.innerHeight - 8, freshRect.top + freshRect.height / 2));
-      const label = getElementLabel(el) || action.ref;
+      const rawX = resolvedByCoordsOnly
+        ? action.x
+        : hasCoords
+          ? freshRect.left + action.x
+          : freshRect.left + freshRect.width / 2;
+      const rawY = resolvedByCoordsOnly
+        ? action.y
+        : hasCoords
+          ? freshRect.top + action.y
+          : freshRect.top + freshRect.height / 2;
+      const x = Math.max(4, Math.min(window.innerWidth - 8, rawX));
+      const y = Math.max(4, Math.min(window.innerHeight - 8, rawY));
+      const label = getElementLabel(el) || action.ref || action.text || action.selector || \`\${Math.round(x)},\${Math.round(y)}\`;
 
       await moveCursorTo(x, y, \`🖱️ Clic · \${label}\`);
 
@@ -362,7 +469,11 @@ export function buildVisualActionScript(action, { fast = false, step = 1, total 
       try { el.classList.add('ob-element-highlight'); } catch {}
       triggerRipple(x, y);
 
-      el.click();
+      if (!hasCoords && el.tagName !== 'CANVAS' && typeof el.click === 'function') {
+        el.click();
+      } else {
+        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y }));
+      }
 
       if (!fast && inner) {
         // Spring release animation

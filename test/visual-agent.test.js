@@ -34,8 +34,17 @@ test('buildVisualActionScript produces valid JavaScript syntax for click, fill, 
   const tauriVisualAgentPath = fileURLToPath(new URL('../src-tauri/src/visual_agent.js', import.meta.url));
   const tauriTemplate = await readFile(tauriVisualAgentPath, 'utf8');
   assert.doesNotMatch(tauriTemplate, /\.innerHTML\s*=/);
-  const hydratedTauriScript = tauriTemplate
-    .replace('__ACTION_JSON__', JSON.stringify({ type: 'click', ref: 'e3' }))
-    .replace('__FAST_BOOL__', 'false');
-  assert.doesNotThrow(() => new Function(hydratedTauriScript));
+  for (const action of [
+    { type: 'click', ref: 'e3' },
+    { type: 'click', text: 'La claridad también está en los detalles.' },
+    { type: 'click', selector: 'div.card > span', x: 12, y: 8 },
+    { type: 'click', x: 120, y: 240 }
+  ]) {
+    const hydratedTauriScript = tauriTemplate
+      .replace('__ACTION_JSON__', JSON.stringify(action))
+      .replace('__FAST_BOOL__', 'false');
+    assert.doesNotThrow(() => new Function(hydratedTauriScript));
+    const nodeClickScript = buildVisualActionScript(action, { fast: false });
+    assert.doesNotThrow(() => new Function(nodeClickScript));
+  }
 });
