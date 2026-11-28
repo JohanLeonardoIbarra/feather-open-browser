@@ -90,14 +90,7 @@ function renderTabs(space) {
     title.title = tab.url;
     select.append(title);
 
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'tab-close';
-    close.setAttribute('aria-label', 'Cerrar pestaña');
-    close.append(icon('close'));
-    close.addEventListener('click', () => { void window.browser.closeTab(space.id, tab.id); });
-
-    item.append(select, close);
+    item.append(select);
     tabsElement.append(item);
   }
 }
