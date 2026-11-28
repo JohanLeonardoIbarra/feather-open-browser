@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AgentApiServer } from '../src/agent-api/server.js';
+import { AgentApiServer, DEFAULT_AGENT_API_PORT } from '../src/agent-api/server.js';
 import { OpenBrowserClient } from '../src/agent-api/client.js';
 
 test('agent API binds a loopback port and requires its local bearer token', async () => {
@@ -137,6 +138,35 @@ test('agent API routes verification endpoints: screenshot, html, snapshot, extra
     assert.equal(logs.logs[0].message, 'Ready');
   } finally {
     await api.stop();
+    await rm(userDataPath, { recursive: true, force: true });
+  }
+});
+
+test('agent API defaults to DEFAULT_AGENT_API_PORT and increments when occupied', async () => {
+  assert.equal(DEFAULT_AGENT_API_PORT, 19222);
+
+  const blocker = createServer();
+  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+  const occupiedPort = blocker.address().port;
+
+  const userDataPath = await mkdtemp(join(tmpdir(), 'open-browser-port-test-'));
+  const manager = { getState: () => ({ spaces: [] }) };
+  const api = new AgentApiServer({ manager, userDataPath, port: occupiedPort });
+
+  try {
+    const info = await api.start();
+    assert.ok(info.port > occupiedPort, `expected port > ${occupiedPort}, got ${info.port}`);
+    const firstConfig = JSON.parse(await readFile(info.configPath, 'utf8'));
+    await api.stop();
+
+    const api2 = new AgentApiServer({ manager, userDataPath, port: occupiedPort });
+    const info2 = await api2.start();
+    const secondConfig = JSON.parse(await readFile(info2.configPath, 'utf8'));
+    assert.equal(secondConfig.token, firstConfig.token);
+    await api2.stop();
+  } finally {
+    await api.stop();
+    await new Promise((resolve) => blocker.close(resolve));
     await rm(userDataPath, { recursive: true, force: true });
   }
 });

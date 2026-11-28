@@ -48,7 +48,7 @@ El workflow `.github/workflows/release.yml` crea artefactos multiplataforma al p
 
 ## API local y MCP
 
-Al arrancar, la aplicación abre una API HTTP ligada únicamente a `127.0.0.1`, en un puerto aleatorio, y crea un token de acceso temporal en `agent-api.json`. El archivo se elimina al cerrar la app. No lo compartas ni lo incluyas en logs: permite controlar páginas y sesiones locales.
+Al arrancar, la aplicación abre una API HTTP ligada únicamente a `127.0.0.1`, usando por defecto el puerto `19222` (incrementando al siguiente puerto disponible si está ocupado), y crea un token de acceso temporal en `agent-api.json`. El archivo se elimina al cerrar la app. No lo compartas ni lo incluyas en logs: permite controlar páginas y sesiones locales.
 
 El cliente busca el archivo automáticamente en:
 
@@ -81,7 +81,7 @@ La tuerca ⚙️ de la barra superior de la app muestra el JSON de configuració
 }
 ```
 
-El puerto y el token cambian en cada arranque de la app: copia siempre la configuración desde la tuerca con la app abierta. El texto de la Skill (`skills/open-browser/SKILL.md`) también se copia desde ese panel y se incluye embebido en el binario (`include_str!`), por lo que debe mantenerse actualizado en ese archivo.
+El puerto usa `19222` por defecto (subiendo al siguiente disponible si está ocupado) y el token Bearer se persiste localmente en `agent-api.token` para no tener que reconfigurar el cliente MCP en cada arranque. El texto de la Skill (`skills/open-browser/SKILL.md`) también se copia desde ese panel y se incluye embebido en el binario (`include_str!`), por lo que debe mantenerse actualizado en ese archivo.
 
 ## Contribuciones
 

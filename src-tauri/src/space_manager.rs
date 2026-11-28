@@ -243,15 +243,29 @@ pub struct Space {
   pub tabs: Vec<Tab>,
   pub active_tab_id: Option<String>,
   pub busy_count: u32,
+  pub agent_working: bool,
+  pub needs_user: bool,
+  pub intervention_reason: Option<String>,
+  pub agent_brand: String,
+  pub last_agent_activity_ms: u64,
   pub ignore_cert_errors: bool,
+  pub viewport: Option<crate::state::ViewportConfig>,
+  pub mobile_viewport: Option<crate::state::ViewportConfig>,
   pub data_dir: PathBuf,
 }
 
 impl Space {
+  pub fn is_agent_locked(&self) -> bool {
+    (self.busy_count > 0 || self.agent_working) && !self.needs_user
+  }
+
   pub fn to_state(&self) -> SpaceState {
     let active_tab = self.tabs.iter().find(|t| Some(&t.id) == self.active_tab_id.as_ref());
-    let status = if self.busy_count > 0 {
+    let agent_locked = self.is_agent_locked();
+    let status = if agent_locked {
       "working".to_string()
+    } else if self.needs_user {
+      "needs_user".to_string()
     } else if active_tab.map_or(false, |t| t.loading) {
       "loading".to_string()
     } else {
@@ -265,8 +279,249 @@ impl Space {
       status,
       active_tab_id: self.active_tab_id.clone(),
       ignore_cert_errors: self.ignore_cert_errors,
+      agent_locked,
+      agent_brand: Some(self.agent_brand.clone()),
+      intervention_reason: self.intervention_reason.clone(),
+      viewport: self.viewport.clone(),
+      mobile_viewport: self.mobile_viewport.clone(),
       tabs: self.tabs.iter().map(|t| t.to_state()).collect(),
     }
+  }
+}
+
+pub fn now_ms() -> u64 {
+  std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map(|d| d.as_millis() as u64)
+    .unwrap_or(0)
+}
+
+pub fn normalize_agent_brand(raw: &str) -> String {
+  let lower = raw.trim().to_ascii_lowercase();
+  if lower.contains("claude") || lower.contains("anthropic") {
+    "claude".to_string()
+  } else if lower.contains("antigravity") || lower.contains("agy") || lower.contains("gemini") {
+    "antigravity".to_string()
+  } else if lower.contains("opencode") {
+    "opencode".to_string()
+  } else if lower.contains("codex") || lower.contains("openai") {
+    "codex".to_string()
+  } else if lower.contains("kiro") {
+    "kiro".to_string()
+  } else {
+    "generic".to_string()
+  }
+}
+
+fn brand_logo_svg_paths(brand: &str) -> &'static str {
+  match brand {
+    "claude" => r#"["M32 6L35.2 25.5L50.4 13.6L38.5 28.8L58 32L38.5 35.2L50.4 50.4L35.2 38.5L32 58L28.8 38.5L13.6 50.4L25.5 35.2L6 32L25.5 28.8L13.6 13.6L28.8 25.5Z"]"#,
+    "antigravity" => r#"["M32 8L52 52H42.2L37.4 41H26.6L21.8 52H12L32 8ZM32 22.5L28.6 33H35.4L32 22.5Z","M10 38C18 45 46 45 54 38C47 47 17 47 10 38Z"]"#,
+    "opencode" => r#"["M12 14C12 10.7 14.7 8 18 8H46C49.3 8 52 10.7 52 14V50C52 53.3 49.3 56 46 56H18C14.7 56 12 53.3 12 50V14ZM25.5 22L17 32L25.5 42L29.2 38.6L23.4 32L29.2 25.4L25.5 22ZM38.5 22L34.8 25.4L40.6 32L34.8 38.6L38.5 42L47 32L38.5 22Z"]"#,
+    "codex" => r#"["M32 7C26.5 7 21.8 10.2 19.6 14.8C14.8 15.6 11 19.8 11 25C11 27.6 12 30 13.6 31.8C11.9 33.8 11 36.3 11 39C11 44.8 15.7 49.5 21.5 49.5C22.9 49.5 24.3 49.2 25.5 48.7C27.4 51.3 30.5 53 34 53C39.5 53 44.1 48.8 44.6 43.4C49.4 42.6 53 38.4 53 33.4C53 30.8 52 28.4 50.4 26.6C52.1 24.6 53 22.1 53 19.4C53 13.6 48.3 8.9 42.5 8.9C41.1 8.9 39.7 9.2 38.5 9.7C36.6 7.9 34.4 7 32 7ZM32 23.5L39.4 27.8V36.2L32 40.5L24.6 36.2V27.8L32 23.5Z"]"#,
+    "kiro" => r#"["M15 10H24V28.5L41.5 10H52.5L33.5 30L53 54H41.5L26.5 35.5L24 38.1V54H15V10Z"]"#,
+    _ => r#"["M32 8L36.8 24.2L53 29L36.8 33.8L32 50L27.2 33.8L11 29L27.2 24.2L32 8Z","M48 10L50 16L56 18L50 20L48 26L46 20L40 18L46 16L48 10Z"]"#,
+  }
+}
+
+pub fn build_agent_lock_script(locked: bool, brand: &str) -> String {
+  let brand_json = serde_json::to_string(brand).unwrap_or_else(|_| "\"generic\"".to_string());
+  let paths_json = brand_logo_svg_paths(brand);
+  let locked_str = if locked { "true" } else { "false" };
+  format!(
+    r#"(function(){{
+  const LOCKED = {locked_str};
+  const BRAND = {brand_json};
+  const PATHS = {paths_json};
+  const OVERLAY_ID = '__open_browser_agent_lock';
+  window.__openBrowserAgentLocked = LOCKED;
+
+  if (!window.__openBrowserLockListenersInstalled) {{
+    window.__openBrowserLockListenersInstalled = true;
+    const blockEvent = (e) => {{
+      if (window.__openBrowserAgentLocked && e.isTrusted) {{
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }}
+    }};
+    const events = ['pointerdown','pointerup','mousedown','mouseup','click','dblclick','contextmenu','wheel','touchstart','touchmove','keydown','keypress','keyup'];
+    for (const ev of events) {{
+      window.addEventListener(ev, blockEvent, {{ capture: true, passive: false }});
+    }}
+  }}
+
+  const existing = document.getElementById(OVERLAY_ID);
+  if (!LOCKED) {{
+    if (existing) existing.remove();
+    return;
+  }}
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const BOX_SIZE = 196;
+  const positionLogo = (logoSvg, outlineSvg) => {{
+    const vw = window.innerWidth || document.documentElement?.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement?.clientHeight || 800;
+    const margin = 20;
+    const x = Math.max(8, vw - BOX_SIZE - margin);
+    const y = Math.max(8, vh - BOX_SIZE - margin);
+    logoSvg.setAttribute('x', String(x));
+    logoSvg.setAttribute('y', String(y));
+    outlineSvg.setAttribute('x', String(x));
+    outlineSvg.setAttribute('y', String(y));
+  }};
+
+  if (existing && existing.getAttribute('data-brand') === BRAND) {{
+    const logoSvg = document.getElementById('__open_browser_lock_logo');
+    const outlineSvg = document.getElementById('__open_browser_lock_outline');
+    if (logoSvg && outlineSvg) positionLogo(logoSvg, outlineSvg);
+    return;
+  }}
+
+  if (existing) existing.remove();
+  const root = document.documentElement || document.body;
+  if (!root) return;
+
+  const host = document.createElement('div');
+  host.id = OVERLAY_ID;
+  host.setAttribute('data-brand', BRAND);
+  host.style.cssText = 'position:fixed;inset:0;z-index:2147483645;pointer-events:all;user-select:none;touch-action:none;';
+
+  const styleEl = document.createElement('style');
+  styleEl.textContent = '@keyframes __ob_dot_pulse {{ 0%, 100% {{ transform: scale(1); }} 50% {{ transform: scale(0.22); }} }}';
+  host.appendChild(styleEl);
+
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '100%');
+  svg.setAttribute('height', '100%');
+  svg.style.cssText = 'display:block;width:100%;height:100%;';
+
+  const defs = document.createElementNS(SVG_NS, 'defs');
+  const mask = document.createElementNS(SVG_NS, 'mask');
+  mask.setAttribute('id', '__ob_agent_lock_mask');
+
+  const maskBg = document.createElementNS(SVG_NS, 'rect');
+  maskBg.setAttribute('width', '100%');
+  maskBg.setAttribute('height', '100%');
+  maskBg.setAttribute('fill', 'white');
+  mask.appendChild(maskBg);
+
+  const logoSvg = document.createElementNS(SVG_NS, 'svg');
+  logoSvg.setAttribute('id', '__open_browser_lock_logo');
+  logoSvg.setAttribute('width', String(BOX_SIZE));
+  logoSvg.setAttribute('height', String(BOX_SIZE));
+  logoSvg.setAttribute('viewBox', '0 0 140 140');
+
+  const outlineSvg = document.createElementNS(SVG_NS, 'svg');
+  outlineSvg.setAttribute('id', '__open_browser_lock_outline');
+  outlineSvg.setAttribute('width', String(BOX_SIZE));
+  outlineSvg.setAttribute('height', String(BOX_SIZE));
+  outlineSvg.setAttribute('viewBox', '0 0 140 140');
+
+  const logoMaskG = document.createElementNS(SVG_NS, 'g');
+  logoMaskG.setAttribute('transform', 'translate(27 27) scale(1.34375)');
+  const logoOutlineG = document.createElementNS(SVG_NS, 'g');
+  logoOutlineG.setAttribute('transform', 'translate(27 27) scale(1.34375)');
+
+  for (const d of PATHS) {{
+    const pMask = document.createElementNS(SVG_NS, 'path');
+    pMask.setAttribute('d', d);
+    pMask.setAttribute('fill', 'black');
+    pMask.setAttribute('fill-rule', 'evenodd');
+    logoMaskG.appendChild(pMask);
+
+    const pOutline = document.createElementNS(SVG_NS, 'path');
+    pOutline.setAttribute('d', d);
+    pOutline.setAttribute('fill', 'none');
+    pOutline.setAttribute('stroke', 'rgba(255,255,255,0.28)');
+    pOutline.setAttribute('stroke-width', '1.15');
+    logoOutlineG.appendChild(pOutline);
+  }}
+  logoSvg.appendChild(logoMaskG);
+  outlineSvg.appendChild(logoOutlineG);
+
+  const spinMaskG = document.createElementNS(SVG_NS, 'g');
+  const spinOutlineG = document.createElementNS(SVG_NS, 'g');
+
+  const dotCount = 8;
+  const ringR = 59;
+  const baseDotR = '8';
+  const durationSec = 1.04;
+  for (let i = 0; i < dotCount; i++) {{
+    const angle = (-Math.PI / 2) + i * ((Math.PI * 2) / dotCount);
+    const cx = (70 + ringR * Math.cos(angle)).toFixed(2);
+    const cy = (70 + ringR * Math.sin(angle)).toFixed(2);
+    const delay = (-((dotCount - i) * (durationSec / dotCount))).toFixed(3);
+    const animCss = `transform-origin:${{cx}}px ${{cy}}px;animation:__ob_dot_pulse ${{durationSec}}s ease-in-out ${{delay}}s infinite;`;
+
+    const cMask = document.createElementNS(SVG_NS, 'circle');
+    cMask.setAttribute('cx', cx);
+    cMask.setAttribute('cy', cy);
+    cMask.setAttribute('r', baseDotR);
+    cMask.setAttribute('fill', 'black');
+    cMask.setAttribute('style', animCss);
+    spinMaskG.appendChild(cMask);
+
+    const cOutline = document.createElementNS(SVG_NS, 'circle');
+    cOutline.setAttribute('cx', cx);
+    cOutline.setAttribute('cy', cy);
+    cOutline.setAttribute('r', baseDotR);
+    cOutline.setAttribute('fill', 'none');
+    cOutline.setAttribute('stroke', 'rgba(255,255,255,0.26)');
+    cOutline.setAttribute('stroke-width', '1');
+    cOutline.setAttribute('style', animCss);
+    spinOutlineG.appendChild(cOutline);
+  }}
+  logoSvg.appendChild(spinMaskG);
+  outlineSvg.appendChild(spinOutlineG);
+
+  positionLogo(logoSvg, outlineSvg);
+  mask.appendChild(logoSvg);
+  defs.appendChild(mask);
+  svg.appendChild(defs);
+
+  const veil = document.createElementNS(SVG_NS, 'rect');
+  veil.setAttribute('width', '100%');
+  veil.setAttribute('height', '100%');
+  veil.setAttribute('fill', 'rgba(0, 0, 0, 0.28)');
+  veil.setAttribute('mask', 'url(#__ob_agent_lock_mask)');
+  svg.appendChild(veil);
+  svg.appendChild(outlineSvg);
+
+  host.appendChild(svg);
+  root.appendChild(host);
+
+  if (!window.__openBrowserLockResizeBound) {{
+    window.__openBrowserLockResizeBound = true;
+    window.addEventListener('resize', () => {{
+      const l = document.getElementById('__open_browser_lock_logo');
+      const o = document.getElementById('__open_browser_lock_outline');
+      if (l && o) positionLogo(l, o);
+    }});
+  }}
+}})();"#,
+  )
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_webview_devtools_enabled(wv: &tauri::Webview, enabled: bool) {
+  let _ = wv.with_webview(move |platform_wv| unsafe {
+    if let Ok(core) = platform_wv.controller().CoreWebView2() {
+      if let Ok(settings) = core.Settings() {
+        let _ = settings.SetAreDevToolsEnabled(enabled);
+        let _ = settings.SetAreDefaultContextMenusEnabled(enabled);
+      }
+    }
+  });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_webview_devtools_enabled(_wv: &tauri::Webview, _enabled: bool) {}
+
+pub fn sync_lock_overlay_for_webview(app_handle: &AppHandle, label: &str, locked: bool, brand: &str) {
+  if let Some(wv) = app_handle.get_webview(label) {
+    set_webview_devtools_enabled(&wv, !locked);
+    let script = build_agent_lock_script(locked, brand);
+    let _ = wv.eval(&script);
   }
 }
 
@@ -312,6 +567,9 @@ pub struct SpaceManager {
   pub spaces: HashMap<String, Space>,
   pub active_space_id: Option<String>,
   pub app_handle: AppHandle,
+  pub history: crate::history::ActionHistory,
+  pub modal_open: bool,
+  pub default_agent_brand: String,
   #[cfg(target_os = "linux")]
   pub has_active_flag: Arc<std::sync::atomic::AtomicBool>,
   #[cfg(target_os = "linux")]
@@ -326,10 +584,133 @@ impl SpaceManager {
       spaces: HashMap::new(),
       active_space_id: None,
       app_handle,
+      history: crate::history::ActionHistory::load_default(),
+      modal_open: false,
+      default_agent_brand: "generic".to_string(),
       #[cfg(target_os = "linux")]
       has_active_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
       #[cfg(target_os = "linux")]
       gtk_hook_installed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    }
+  }
+
+  pub fn set_default_agent_brand(&mut self, raw_brand: &str) {
+    let brand = normalize_agent_brand(raw_brand);
+    self.default_agent_brand = brand.clone();
+    for space in self.spaces.values_mut() {
+      if space.agent_brand == "generic" && brand != "generic" {
+        space.agent_brand = brand.clone();
+      }
+    }
+  }
+
+  pub fn mark_agent_activity(&mut self, space_id: &str, brand_override: Option<&str>) {
+    let app_handle = self.app_handle.clone();
+    let fallback_brand = self.default_agent_brand.clone();
+    let now = now_ms();
+    let sync_target = if let Some(space) = self.spaces.get_mut(space_id) {
+      if let Some(b) = brand_override {
+        space.agent_brand = normalize_agent_brand(b);
+      } else if space.agent_brand == "generic" && fallback_brand != "generic" {
+        space.agent_brand = fallback_brand;
+      }
+      space.agent_working = true;
+      space.needs_user = false;
+      space.intervention_reason = None;
+      space.last_agent_activity_ms = now;
+      space
+        .active_tab_id
+        .as_ref()
+        .and_then(|tid| space.tabs.iter().find(|t| &t.id == tid))
+        .map(|t| (t.label.clone(), space.is_agent_locked(), space.agent_brand.clone()))
+    } else {
+      None
+    };
+    if let Some((label, locked, brand)) = sync_target {
+      sync_lock_overlay_for_webview(&app_handle, &label, locked, &brand);
+    }
+    self.emit_state();
+  }
+
+  pub async fn set_agent_state(
+    manager_arc: &SpaceManagerHandle,
+    space_id: &str,
+    state: &str,
+    reason: Option<String>,
+    brand_override: Option<String>,
+  ) -> Result<SpaceState, String> {
+    let mut mgr = manager_arc.lock().await;
+    let app_handle = mgr.app_handle.clone();
+    let fallback_brand = mgr.default_agent_brand.clone();
+    let now = now_ms();
+    let (space_state, sync_target) = {
+      let space = mgr.spaces.get_mut(space_id).ok_or("No existe ese Space.")?;
+      if let Some(b) = brand_override.as_deref() {
+        space.agent_brand = normalize_agent_brand(b);
+      } else if space.agent_brand == "generic" && fallback_brand != "generic" {
+        space.agent_brand = fallback_brand;
+      }
+      match state {
+        "working" => {
+          space.agent_working = true;
+          space.needs_user = false;
+          space.intervention_reason = None;
+          space.last_agent_activity_ms = now;
+        }
+        "needs_user" => {
+          space.agent_working = false;
+          space.needs_user = true;
+          space.intervention_reason = reason.filter(|r| !r.trim().is_empty());
+        }
+        "idle" | "ready" => {
+          space.agent_working = false;
+          space.needs_user = false;
+          space.intervention_reason = None;
+        }
+        other => {
+          return Err(format!("Estado de agente no válido: {other}. Usa 'working', 'needs_user' o 'idle'."));
+        }
+      }
+      let target = space
+        .active_tab_id
+        .as_ref()
+        .and_then(|tid| space.tabs.iter().find(|t| &t.id == tid))
+        .map(|t| (t.label.clone(), space.is_agent_locked(), space.agent_brand.clone()));
+      (space.to_state(), target)
+    };
+    if let Some((label, locked, brand)) = sync_target {
+      sync_lock_overlay_for_webview(&app_handle, &label, locked, &brand);
+    }
+    mgr.emit_state();
+    Ok(space_state)
+  }
+
+  pub async fn tick_agent_inactivity(manager_arc: &SpaceManagerHandle) {
+    let mut mgr = manager_arc.lock().await;
+    let app_handle = mgr.app_handle.clone();
+    let now = now_ms();
+    let mut changed = false;
+    let mut syncs: Vec<(String, bool, String)> = Vec::new();
+    for space in mgr.spaces.values_mut() {
+      if space.agent_working
+        && space.busy_count == 0
+        && !space.needs_user
+        && now.saturating_sub(space.last_agent_activity_ms) >= 12_000
+      {
+        space.agent_working = false;
+        changed = true;
+        if let Some(tid) = &space.active_tab_id {
+          if let Some(tab) = space.tabs.iter().find(|t| &t.id == tid) {
+            syncs.push((tab.label.clone(), false, space.agent_brand.clone()));
+          }
+        }
+      }
+    }
+    if changed {
+      for (label, locked, brand) in syncs {
+        sync_lock_overlay_for_webview(&app_handle, &label, locked, &brand);
+      }
+      mgr.emit_state();
     }
   }
 
@@ -356,12 +737,19 @@ impl SpaceManager {
     let logical = size.to_logical::<f64>(scale);
     let content_height = (logical.height - TOOLBAR_HEIGHT).max(0.0) as i32;
 
-    let has_active_tab = self.active_space_id.as_ref().map_or(false, |s_id| {
-      self.spaces.get(s_id).map_or(false, |s| s.active_tab_id.is_some())
-    });
+    let active_viewport = self
+      .active_space_id
+      .as_ref()
+      .and_then(|s_id| self.spaces.get(s_id))
+      .and_then(|s| s.viewport.clone());
+
+    let has_active_tab = !self.modal_open
+      && self.active_space_id.as_ref().map_or(false, |s_id| {
+        self.spaces.get(s_id).map_or(false, |s| s.active_tab_id.is_some())
+      });
 
     if let Some(main_wv) = self.app_handle.get_webview("main") {
-      if has_active_tab {
+      if has_active_tab && active_viewport.is_none() {
         let _ = main_wv.set_position(LogicalPosition::new(0.0, 0.0));
         let _ = main_wv.set_size(LogicalSize::new(logical.width, TOOLBAR_HEIGHT));
       } else {
@@ -376,10 +764,26 @@ impl SpaceManager {
           && space.active_tab_id.as_deref() == Some(&tab.id);
 
         if let Some(wv) = self.app_handle.get_webview(&tab.label) {
-          if is_active {
-            let _ = wv.set_position(LogicalPosition::new(0.0, TOOLBAR_HEIGHT));
-            let _ = wv.set_size(LogicalSize::new(logical.width, content_height as f64));
+          if is_active && !self.modal_open {
+            if let Some(ref vp) = space.viewport {
+              let top_inset = vp.top_inset.clamp(0.0, 120.0);
+              let bottom_inset = vp.bottom_inset.clamp(0.0, 120.0);
+              let frame_w = vp.width.clamp(240.0, logical.width.max(240.0));
+              let avail_h = (logical.height - TOOLBAR_HEIGHT - 16.0).max(200.0);
+              let frame_h = vp.height.clamp(280.0, avail_h);
+              let web_h = (frame_h - top_inset - bottom_inset).max(160.0);
+              let frame_x = ((logical.width - frame_w) / 2.0).max(0.0);
+              let frame_y = TOOLBAR_HEIGHT + ((logical.height - TOOLBAR_HEIGHT - frame_h) / 2.0).max(0.0);
+              let _ = wv.set_position(LogicalPosition::new(frame_x, frame_y + top_inset));
+              let _ = wv.set_size(LogicalSize::new(frame_w, web_h));
+            } else {
+              let _ = wv.set_position(LogicalPosition::new(0.0, TOOLBAR_HEIGHT));
+              let _ = wv.set_size(LogicalSize::new(logical.width, content_height as f64));
+            }
             let _ = wv.show();
+          } else if is_active && self.modal_open {
+            // Move off-screen while modal is open instead of calling hide(), which can leave WebView2 black on restore
+            let _ = wv.set_position(LogicalPosition::new(-20000.0, TOOLBAR_HEIGHT));
           } else {
             let _ = wv.hide();
           }
@@ -460,6 +864,59 @@ impl SpaceManager {
     }
   }
 
+  pub async fn set_viewport(
+    manager_arc: &SpaceManagerHandle,
+    space_id: &str,
+    viewport: Option<crate::state::ViewportConfig>,
+  ) -> Result<SpaceState, String> {
+    let mut mgr = manager_arc.lock().await;
+    let space = mgr.spaces.get_mut(space_id).ok_or("No existe ese Space.")?;
+    space.viewport = viewport.clone();
+    if let Some(ref vp) = viewport {
+      space.mobile_viewport = Some(vp.clone());
+    }
+    let space_name = space.name.clone();
+    let space_state = space.to_state();
+
+    let action_json = match &viewport {
+      Some(vp) => serde_json::json!({
+        "type": "set_viewport",
+        "width": vp.width,
+        "height": vp.height,
+        "topInset": vp.top_inset,
+        "bottomInset": vp.bottom_inset,
+        "deviceName": vp.device_name,
+      }),
+      None => serde_json::json!({ "type": "set_viewport", "reset": true }),
+    };
+    let act = crate::history::action_from_json(&action_json, None, true, None);
+    mgr.history.record_action(space_id, &space_name, act);
+
+    mgr.layout();
+    mgr.emit_state();
+    Ok(space_state)
+  }
+
+  pub async fn set_viewport_mode(
+    manager_arc: &SpaceManagerHandle,
+    space_id: &str,
+    mobile: bool,
+  ) -> Result<SpaceState, String> {
+    let mut mgr = manager_arc.lock().await;
+    let space = mgr.spaces.get_mut(space_id).ok_or("No existe ese Space.")?;
+    if mobile {
+      if let Some(ref saved) = space.mobile_viewport {
+        space.viewport = Some(saved.clone());
+      }
+    } else {
+      space.viewport = None;
+    }
+    let space_state = space.to_state();
+    mgr.layout();
+    mgr.emit_state();
+    Ok(space_state)
+  }
+
   pub async fn create_space(
     manager_arc: &SpaceManagerHandle,
     name: Option<String>,
@@ -487,20 +944,29 @@ impl SpaceManager {
 
     {
       let mut mgr = manager_arc.lock().await;
+      let default_brand = mgr.default_agent_brand.clone();
       let space = Space {
         id: space_id.clone(),
-        name: space_name,
+        name: space_name.clone(),
         kind: "agent".to_string(),
         tabs: Vec::new(),
         active_tab_id: None,
         busy_count: 0,
+        agent_working: true,
+        needs_user: false,
+        intervention_reason: None,
+        agent_brand: default_brand,
+        last_agent_activity_ms: now_ms(),
         ignore_cert_errors,
+        viewport: None,
+        mobile_viewport: None,
         data_dir,
       };
       mgr.spaces.insert(space_id.clone(), space);
       if mgr.active_space_id.is_none() {
         mgr.active_space_id = Some(space_id.clone());
       }
+      mgr.history.start_session(&space_id, &space_name, target_url.as_deref());
     }
 
     let (tab_state, nav_status) = Self::create_tab_with_status(
@@ -637,11 +1103,12 @@ impl SpaceManager {
         }
       });
 
-    if ignore_cert_errors {
-      builder = builder.additional_browser_args(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --ignore-certificate-errors --allow-running-insecure-content",
-      );
-    }
+    let browser_args = if ignore_cert_errors {
+      "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --ignore-certificate-errors --allow-running-insecure-content"
+    } else {
+      "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
+    };
+    builder = builder.additional_browser_args(browser_args);
 
     let wv = window
       .add_child(
@@ -811,7 +1278,7 @@ impl SpaceManager {
       }
       let tab_label = tab.label.clone();
       let app_handle = mgr.app_handle.clone();
-      mgr.emit_state();
+      mgr.mark_agent_activity(space_id, None);
       (app_handle, tab_label)
     };
 
@@ -1066,7 +1533,9 @@ impl SpaceManager {
 
     {
       let mut mgr = manager_arc.lock().await;
+      let mut space_name = "Agent space".to_string();
       if let Some(space) = mgr.spaces.get_mut(space_id) {
+        space_name = space.name.clone();
         if let Some(tab) = space.tabs.iter_mut().find(|t| t.id == tab_id) {
           tab.loading = false;
           tab.url = effective_url.clone();
@@ -1075,6 +1544,13 @@ impl SpaceManager {
           tab.http_status = http_status;
         }
       }
+      let nav_action = crate::history::action_from_json(
+        &serde_json::json!({ "type": "navigate", "url": effective_url }),
+        Some(&effective_url),
+        ok,
+        error_code.as_deref(),
+      );
+      mgr.history.record_action(space_id, &space_name, nav_action);
       mgr.emit_state();
     }
 
@@ -1159,6 +1635,8 @@ impl SpaceManager {
 
   pub fn on_tab_page_load(&mut self, tab_id: &str, url: String, loading: bool) {
     for space in self.spaces.values_mut() {
+      let locked = space.is_agent_locked();
+      let brand = space.agent_brand.clone();
       for tab in &mut space.tabs {
         if tab.id == tab_id {
           tab.loading = loading;
@@ -1170,6 +1648,9 @@ impl SpaceManager {
             if !is_err_or_blank {
               tab.url = url;
             }
+          }
+          if !loading && locked {
+            sync_lock_overlay_for_webview(&self.app_handle, &tab.label, true, &brand);
           }
           self.emit_state();
           return;
@@ -1689,15 +2170,15 @@ impl SpaceManager {
     tab_id: &str,
     actions: serde_json::Value,
   ) -> Result<serde_json::Value, String> {
-    let (app_handle, label) = {
+    let (app_handle, label, space_name, tab_url) = {
       let mut mgr = manager_arc.lock().await;
       if let Some(space) = mgr.spaces.get_mut(space_id) {
         space.busy_count += 1;
       }
-      mgr.emit_state();
+      mgr.mark_agent_activity(space_id, None);
       let space = mgr.spaces.get(space_id).ok_or("No existe ese Space.")?;
       let tab = space.tabs.iter().find(|t| t.id == tab_id).ok_or("No existe esa pestaña.")?;
-      (mgr.app_handle.clone(), tab.label.clone())
+      (mgr.app_handle.clone(), tab.label.clone(), space.name.clone(), tab.url.clone())
     };
 
     let actions_list = actions.as_array().cloned().unwrap_or_default();
@@ -1707,6 +2188,7 @@ impl SpaceManager {
     let mut results = Vec::new();
     let mut needs_settle = false;
     let mut action_error: Option<String> = None;
+    let mut recorded_actions: Vec<crate::history::HistoryAction> = Vec::new();
 
     for action in actions_list {
       let action_type = action.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -1715,11 +2197,13 @@ impl SpaceManager {
           match execute_visual_action(&wv, &action, fast).await {
             Ok(res) => {
               results.push(res);
+              recorded_actions.push(crate::history::action_from_json(&action, Some(&tab_url), true, None));
               if action_type == "click" || action_type == "fill" || action_type == "press" || action_type == "proceed_unsafe" {
                 needs_settle = true;
               }
             }
             Err(err) => {
+              recorded_actions.push(crate::history::action_from_json(&action, Some(&tab_url), false, Some(&err)));
               action_error = Some(err);
               break;
             }
@@ -1740,6 +2224,7 @@ impl SpaceManager {
                 needs_settle = false;
               }
               Err(err) => {
+                recorded_actions.push(crate::history::action_from_json(&action, Some(target), false, Some(&err)));
                 action_error = Some(err);
                 break;
               }
@@ -1751,18 +2236,21 @@ impl SpaceManager {
           let _ = Self::go_back(manager_arc, space_id, tab_id).await;
           needs_settle = true;
           results.push(serde_json::json!({ "ok": true }));
+          recorded_actions.push(crate::history::action_from_json(&action, Some(&tab_url), true, None));
         }
 
         "forward" => {
           let _ = Self::go_forward(manager_arc, space_id, tab_id).await;
           needs_settle = true;
           results.push(serde_json::json!({ "ok": true }));
+          recorded_actions.push(crate::history::action_from_json(&action, Some(&tab_url), true, None));
         }
 
         "reload" => {
           let _ = Self::reload(manager_arc, space_id, tab_id).await;
           needs_settle = true;
           results.push(serde_json::json!({ "ok": true }));
+          recorded_actions.push(crate::history::action_from_json(&action, Some(&tab_url), true, None));
         }
 
         "wait" => {
@@ -1780,6 +2268,7 @@ impl SpaceManager {
           let wait_res = wait_for_condition(&wv, ms, until, selector).await;
           needs_settle = false;
           results.push(wait_res);
+          recorded_actions.push(crate::history::action_from_json(&action, Some(&tab_url), true, None));
         }
 
         _ => {}
@@ -1792,10 +2281,14 @@ impl SpaceManager {
 
     {
       let mut mgr = manager_arc.lock().await;
+      for act in recorded_actions {
+        mgr.history.record_action(space_id, &space_name, act);
+      }
       if let Some(space) = mgr.spaces.get_mut(space_id) {
         if space.busy_count > 0 {
           space.busy_count -= 1;
         }
+        space.last_agent_activity_ms = now_ms();
       }
       mgr.emit_state();
     }
@@ -2022,6 +2515,314 @@ impl SpaceManager {
     }
   }
 
+  pub async fn capture_pip_frame(
+    manager_arc: &SpaceManagerHandle,
+  ) -> Option<serde_json::Value> {
+    let (app_handle, label, url, status, device_name) = {
+      let mgr = manager_arc.lock().await;
+      let space_id = mgr.active_space_id.as_ref()?;
+      let space = mgr.spaces.get(space_id)?;
+      let tab_id = space.active_tab_id.as_ref()?;
+      let tab = space.tabs.iter().find(|t| &t.id == tab_id)?;
+      let s_state = space.to_state();
+      (
+        mgr.app_handle.clone(),
+        tab.label.clone(),
+        tab.url.clone(),
+        s_state.status,
+        s_state.viewport.and_then(|v| v.device_name),
+      )
+    };
+
+    let wv = app_handle.get_webview(&label)?;
+    let script = r#"
+      JSON.stringify((function() {
+        try {
+          const vw = Math.max(240, Math.min(2560, window.innerWidth || document.documentElement?.clientWidth || 1280));
+          const vh = Math.max(160, Math.min(2000, window.innerHeight || document.documentElement?.clientHeight || 800));
+          const canvas = document.createElement('canvas');
+          canvas.width = vw;
+          canvas.height = vh;
+          const ctx = canvas.getContext('2d');
+          const isTransparent = (c) => !c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)';
+          const htmlBg = document.documentElement ? getComputedStyle(document.documentElement).backgroundColor : '';
+          const bodyBg = document.body ? getComputedStyle(document.body).backgroundColor : '';
+          ctx.fillStyle = !isTransparent(bodyBg) ? bodyBg : (!isTransparent(htmlBg) ? htmlBg : '#ffffff');
+          ctx.fillRect(0, 0, vw, vh);
+          const visible = (el) => {
+            if (!el || el.nodeType !== 1) return false;
+            if (el.id && el.id.startsWith('__open_browser')) return false;
+            const style = getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
+          };
+          const roundRectPath = (x, y, w, h, radius) => {
+            const r = Math.max(0, Math.min(radius || 0, Math.min(w, h) / 2));
+            ctx.beginPath();
+            if (r > 0 && typeof ctx.roundRect === 'function') ctx.roundRect(x, y, w, h, r);
+            else ctx.rect(x, y, w, h);
+          };
+          for (const el of Array.from(document.querySelectorAll('*')).filter(visible)) {
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            const radius = parseFloat(style.borderTopLeftRadius) || 0;
+            if (!isTransparent(style.backgroundColor)) {
+              ctx.save();
+              roundRectPath(rect.left, rect.top, rect.width, rect.height, radius);
+              ctx.fillStyle = style.backgroundColor;
+              ctx.fill();
+              ctx.restore();
+            }
+            const bw = Math.max(parseFloat(style.borderTopWidth) || 0, parseFloat(style.borderLeftWidth) || 0);
+            if (bw > 0 && style.borderTopStyle !== 'none') {
+              const bc = style.borderTopColor || style.borderColor;
+              if (!isTransparent(bc)) {
+                ctx.save();
+                roundRectPath(rect.left, rect.top, rect.width, rect.height, radius);
+                ctx.strokeStyle = bc;
+                ctx.lineWidth = Math.max(1, Math.min(4, bw));
+                ctx.stroke();
+                ctx.restore();
+              }
+            }
+            const tag = el.tagName.toLowerCase();
+            if ((tag === 'img' && el.complete && el.naturalWidth > 0) || (tag === 'canvas' && el.width > 0 && el.height > 0)) {
+              try {
+                const t = document.createElement('canvas'); t.width = 1; t.height = 1;
+                t.getContext('2d').drawImage(el, 0, 0, 1, 1); t.toDataURL();
+                ctx.drawImage(el, rect.left, rect.top, rect.width, rect.height);
+              } catch (_) {}
+            } else if (tag === 'input') {
+              const itype = (el.type || 'text').toLowerCase();
+              const accent = (!isTransparent(style.accentColor) && style.accentColor !== 'auto') ? style.accentColor : '#6366f1';
+              if (itype === 'checkbox') {
+                const boxSize = Math.max(10, Math.min(rect.width, rect.height));
+                const bx = rect.left + (rect.width - boxSize) / 2;
+                const by = rect.top + (rect.height - boxSize) / 2;
+                ctx.save();
+                roundRectPath(bx, by, boxSize, boxSize, Math.min(4, boxSize * 0.25));
+                if (el.checked) {
+                  ctx.fillStyle = accent;
+                  ctx.fill();
+                  ctx.strokeStyle = accent;
+                  ctx.lineWidth = 1.5;
+                  ctx.stroke();
+                  ctx.strokeStyle = '#ffffff';
+                  ctx.lineWidth = Math.max(1.8, boxSize * 0.14);
+                  ctx.lineCap = 'round';
+                  ctx.lineJoin = 'round';
+                  ctx.beginPath();
+                  ctx.moveTo(bx + boxSize * 0.22, by + boxSize * 0.52);
+                  ctx.lineTo(bx + boxSize * 0.43, by + boxSize * 0.72);
+                  ctx.lineTo(bx + boxSize * 0.78, by + boxSize * 0.3);
+                  ctx.stroke();
+                } else {
+                  ctx.fillStyle = !isTransparent(style.backgroundColor) ? style.backgroundColor : '#ffffff';
+                  ctx.fill();
+                  ctx.strokeStyle = !isTransparent(style.borderTopColor) ? style.borderTopColor : 'rgba(100, 116, 139, 0.65)';
+                  ctx.lineWidth = 1.5;
+                  ctx.stroke();
+                }
+                ctx.restore();
+              } else if (itype === 'radio') {
+                const rad = Math.max(5, Math.min(rect.width, rect.height) / 2 - 1);
+                const cx = rect.left + rect.width / 2;
+                const cy = rect.top + rect.height / 2;
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+                ctx.fillStyle = !isTransparent(style.backgroundColor) ? style.backgroundColor : '#ffffff';
+                ctx.fill();
+                ctx.strokeStyle = el.checked ? accent : 'rgba(100, 116, 139, 0.65)';
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+                if (el.checked) {
+                  ctx.beginPath();
+                  ctx.arc(cx, cy, Math.max(2.5, rad * 0.52), 0, Math.PI * 2);
+                  ctx.fillStyle = accent;
+                  ctx.fill();
+                }
+                ctx.restore();
+              } else if (itype === 'color') {
+                ctx.save();
+                roundRectPath(rect.left + 3, rect.top + 3, Math.max(4, rect.width - 6), Math.max(4, rect.height - 6), Math.max(2, radius - 2));
+                ctx.fillStyle = el.value || '#000000';
+                ctx.fill();
+                ctx.restore();
+              } else if (itype !== 'hidden' && itype !== 'range' && itype !== 'file') {
+                const rawVal = el.value || '';
+                const display = itype === 'password' ? '•'.repeat(rawVal.length) : (rawVal || el.placeholder || '');
+                if (display) {
+                  const padL = Math.max(6, parseFloat(style.paddingLeft) || 8);
+                  const padR = Math.max(6, parseFloat(style.paddingRight) || 8);
+                  ctx.save();
+                  roundRectPath(rect.left + 1, rect.top + 1, Math.max(4, rect.width - 2), Math.max(4, rect.height - 2), radius);
+                  ctx.clip();
+                  ctx.font = `${style.fontStyle || 'normal'} ${style.fontWeight || '400'} ${style.fontSize || '14px'} ${style.fontFamily || 'sans-serif'}`;
+                  ctx.fillStyle = rawVal ? (style.color || '#111827') : 'rgba(100, 116, 139, 0.72)';
+                  ctx.textBaseline = 'middle';
+                  ctx.fillText(display, rect.left + padL, rect.top + rect.height / 2, Math.max(10, rect.width - padL - padR));
+                  ctx.restore();
+                }
+              }
+            } else if (tag === 'textarea') {
+              const rawVal = el.value || '';
+              const display = rawVal || el.placeholder || '';
+              if (display) {
+                const padL = Math.max(6, parseFloat(style.paddingLeft) || 8);
+                const padT = Math.max(6, parseFloat(style.paddingTop) || 8);
+                const padR = Math.max(6, parseFloat(style.paddingRight) || 8);
+                const fontSize = parseFloat(style.fontSize) || 14;
+                const lineH = parseFloat(style.lineHeight) || fontSize * 1.35;
+                ctx.save();
+                roundRectPath(rect.left + 1, rect.top + 1, Math.max(4, rect.width - 2), Math.max(4, rect.height - 2), radius);
+                ctx.clip();
+                ctx.font = `${style.fontStyle || 'normal'} ${style.fontWeight || '400'} ${style.fontSize || '14px'} ${style.fontFamily || 'sans-serif'}`;
+                ctx.fillStyle = rawVal ? (style.color || '#111827') : 'rgba(100, 116, 139, 0.72)';
+                ctx.textBaseline = 'top';
+                const maxW = Math.max(10, rect.width - padL - padR);
+                const lines = display.split(/\r?\n/);
+                for (let li = 0; li < lines.length; li++) {
+                  const ly = rect.top + padT + li * lineH;
+                  if (ly > rect.bottom) break;
+                  ctx.fillText(lines[li], rect.left + padL, ly, maxW);
+                }
+                ctx.restore();
+              }
+            } else if (tag === 'select') {
+              const selOpt = el.options && el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
+              const display = selOpt ? (selOpt.text || selOpt.label || '').trim() : (el.value || '');
+              const padL = Math.max(6, parseFloat(style.paddingLeft) || 8);
+              ctx.save();
+              roundRectPath(rect.left + 1, rect.top + 1, Math.max(4, rect.width - 2), Math.max(4, rect.height - 2), radius);
+              ctx.clip();
+              ctx.font = `${style.fontStyle || 'normal'} ${style.fontWeight || '400'} ${style.fontSize || '14px'} ${style.fontFamily || 'sans-serif'}`;
+              ctx.fillStyle = style.color || '#111827';
+              ctx.textBaseline = 'middle';
+              if (display) {
+                ctx.fillText(display, rect.left + padL, rect.top + rect.height / 2, Math.max(10, rect.width - padL - 22));
+              }
+              ctx.fillStyle = 'rgba(100, 116, 139, 0.85)';
+              ctx.fillText('▾', Math.max(rect.left + padL, rect.right - 16), rect.top + rect.height / 2);
+              ctx.restore();
+            }
+          }
+          const rootNode = document.body || document.documentElement;
+          if (rootNode) {
+            const walker = document.createTreeWalker(rootNode, NodeFilter.SHOW_TEXT, null, false);
+            let textNode;
+            const range = document.createRange();
+            while ((textNode = walker.nextNode())) {
+              const raw = textNode.nodeValue;
+              if (!raw || !raw.trim()) continue;
+              const parent = textNode.parentElement;
+              if (!parent || !visible(parent)) continue;
+              const pTag = parent.tagName.toLowerCase();
+              if (pTag === 'script' || pTag === 'style' || pTag === 'noscript' || pTag === 'select' || pTag === 'textarea') continue;
+              const pStyle = getComputedStyle(parent);
+              ctx.save();
+              ctx.font = `${pStyle.fontStyle || 'normal'} ${pStyle.fontWeight || '400'} ${pStyle.fontSize || '14px'} ${pStyle.fontFamily || 'sans-serif'}`;
+              ctx.fillStyle = pStyle.color || '#111827';
+              ctx.textBaseline = 'top';
+              try {
+                range.selectNodeContents(textNode);
+                const rects = range.getClientRects();
+                const clean = raw.replace(/\s+/g, ' ').trim();
+                if (rects.length >= 1) {
+                  const r = rects[0];
+                  if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < vh) {
+                    ctx.fillText(clean, r.left, r.top + 1, r.width + 4);
+                  }
+                }
+              } catch (_) {}
+              ctx.restore();
+            }
+          }
+          // Paint active agent click ripples, glowing cursor, and action badge for PiP visibility
+          const pipFill = getComputedStyle(document.documentElement).getPropertyValue('--ob-cursor-fill').trim() || '#0b0d12';
+          const pipStroke = getComputedStyle(document.documentElement).getPropertyValue('--ob-cursor-stroke').trim() || '#ffffff';
+          for (const ripple of document.querySelectorAll('.ob-click-ripple')) {
+            const rr = ripple.getBoundingClientRect();
+            const rs = getComputedStyle(ripple);
+            if (rr.width > 0 && Number(rs.opacity) > 0.05) {
+              const rx = rr.left + rr.width / 2;
+              const ry = rr.top + rr.height / 2;
+              const rad = Math.max(8, rr.width / 2);
+              ctx.save();
+              ctx.strokeStyle = pipStroke;
+              ctx.lineWidth = 4.5;
+              ctx.beginPath();
+              ctx.arc(rx, ry, rad, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.strokeStyle = pipFill;
+              ctx.lineWidth = 2.5;
+              ctx.beginPath();
+              ctx.arc(rx, ry, rad, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+          const cursorEl = document.getElementById('__open_browser_cursor');
+          if (cursorEl) {
+            const cs = getComputedStyle(cursorEl);
+            const cr = cursorEl.getBoundingClientRect();
+            if (cs.display !== 'none' && Number(cs.opacity) > 0.05) {
+              const cx = cr.left;
+              const cy = cr.top;
+              ctx.save();
+              ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+              ctx.shadowBlur = 8;
+              ctx.fillStyle = pipFill;
+              ctx.strokeStyle = pipStroke;
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.moveTo(cx, cy);
+              ctx.lineTo(cx, cy + 18);
+              ctx.lineTo(cx + 5, cy + 13);
+              ctx.lineTo(cx + 12, cy + 12);
+              ctx.closePath();
+              ctx.fill();
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+          const badgeEl = document.getElementById('__open_browser_cursor_badge');
+          if (badgeEl) {
+            const bs = getComputedStyle(badgeEl);
+            const br = badgeEl.getBoundingClientRect();
+            const bText = (badgeEl.textContent || '').trim();
+            if (bText && bs.display !== 'none' && Number(bs.opacity) > 0.05 && br.width > 0) {
+              ctx.save();
+              roundRectPath(br.left, br.top, br.width, br.height, 8);
+              ctx.fillStyle = pipFill;
+              ctx.fill();
+              ctx.strokeStyle = pipStroke;
+              ctx.lineWidth = 1;
+              ctx.stroke();
+              ctx.font = '600 11px sans-serif';
+              ctx.fillStyle = pipStroke;
+              ctx.textBaseline = 'middle';
+              ctx.fillText(bText, br.left + 8, br.top + br.height / 2, Math.max(20, br.width - 12));
+              ctx.restore();
+            }
+          }
+          return { dataUrl: canvas.toDataURL('image/jpeg', 0.62) };
+        } catch (e) {
+          return { error: String(e) };
+        }
+      })())
+    "#;
+    let val = eval_json_with_timeout(&wv, script, 1200).await.ok()?;
+    let data_url = val.get("dataUrl").and_then(|v| v.as_str())?;
+    Some(serde_json::json!({
+      "dataUrl": data_url,
+      "url": url,
+      "status": status,
+      "deviceName": device_name
+    }))
+  }
+
   pub async fn screenshot(
     manager_arc: &SpaceManagerHandle,
     space_id: &str,
@@ -2120,7 +2921,7 @@ impl SpaceManager {
               }
             }
 
-            // Paint images safely via untainted check
+            // Paint images and canvases safely via untainted check
             const tag = el.tagName.toLowerCase();
             if (tag === 'img' && el.complete && el.naturalWidth > 0) {
               try {
@@ -2131,6 +2932,27 @@ impl SpaceManager {
                 tctx.drawImage(el, 0, 0, 1, 1);
                 testCanvas.toDataURL();
                 ctx.drawImage(el, rect.left, rect.top, rect.width, rect.height);
+              } catch (_) {
+                ctx.save();
+                ctx.strokeStyle = '#8892b0';
+                ctx.strokeRect(rect.left, rect.top, rect.width, rect.height);
+                ctx.restore();
+              }
+            } else if (tag === 'canvas' && el.width > 0 && el.height > 0) {
+              try {
+                const testCanvas = document.createElement('canvas');
+                testCanvas.width = 1;
+                testCanvas.height = 1;
+                const tctx = testCanvas.getContext('2d');
+                tctx.drawImage(el, 0, 0, 1, 1);
+                testCanvas.toDataURL();
+                ctx.save();
+                if (radius > 0) {
+                  roundRectPath(rect.left, rect.top, rect.width, rect.height, radius);
+                  ctx.clip();
+                }
+                ctx.drawImage(el, rect.left, rect.top, rect.width, rect.height);
+                ctx.restore();
               } catch (_) {
                 ctx.save();
                 ctx.strokeStyle = '#8892b0';
@@ -2231,11 +3053,11 @@ impl SpaceManager {
             }
           }
 
-          const dataUrl = canvas.toDataURL('image/png');
+          const dataUrl = canvas.toDataURL('__MIME__', __QUALITY__);
           return {
             width: canvas.width,
             height: canvas.height,
-            mimeType: 'image/png',
+            mimeType: '__MIME__',
             dataUrl: dataUrl,
             base64: dataUrl.split(',')[1] || ''
           };
@@ -2243,10 +3065,27 @@ impl SpaceManager {
           return { error: String(e) };
         }
       })())
-    "#;
+    "#.replace("__MIME__", "image/png").replace("__QUALITY__", "1.0");
 
-    match eval_json_with_timeout(&wv, script, 6000).await {
+    match eval_json_with_timeout(&wv, &script, 6000).await {
       Ok(val) if val.get("base64").and_then(|v| v.as_str()).map_or(false, |s| !s.is_empty()) => {
+        if let Some(data_url) = val.get("dataUrl").and_then(|v| v.as_str()) {
+          let mut mgr = manager_arc.lock().await;
+          let space_name = mgr
+            .spaces
+            .get(space_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "Agent space".to_string());
+          let mut shot_action = crate::history::action_from_json(
+            &serde_json::json!({ "type": "screenshot" }),
+            Some(&tab_url),
+            true,
+            None,
+          );
+          shot_action.screenshot_data_url = Some(data_url.to_string());
+          mgr.history.record_action(space_id, &space_name, shot_action);
+          mgr.emit_state();
+        }
         Ok(val)
       }
       _ => {

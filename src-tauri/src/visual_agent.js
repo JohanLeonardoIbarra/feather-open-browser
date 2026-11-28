@@ -36,23 +36,27 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
           .ob-cursor-svg {
             width: 24px;
             height: 24px;
-            filter: drop-shadow(0 2px 7px rgba(0, 0, 0, 0.65)) drop-shadow(0 0 10px rgba(0, 240, 255, 0.45));
+            filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.45));
+          }
+          .ob-cursor-path {
+            fill: var(--ob-cursor-fill, #0b0d12);
+            stroke: var(--ob-cursor-stroke, #ffffff);
           }
           .ob-cursor-badge {
             position: absolute;
             left: 22px;
             top: 13px;
-            background: rgba(13, 17, 23, 0.94);
+            background: var(--ob-badge-bg, rgba(11, 13, 18, 0.94));
             backdrop-filter: blur(8px);
-            border: 1px solid #00f0ff;
-            color: #e6edf3;
+            border: 1px solid var(--ob-badge-border, rgba(255, 255, 255, 0.28));
+            color: var(--ob-badge-fg, #f8fafc);
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
             font-size: 11px;
             font-weight: 600;
             padding: 3px 9px;
             border-radius: 6px;
             white-space: nowrap;
-            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5), 0 0 10px rgba(0, 240, 255, 0.25);
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
             pointer-events: none !important;
             line-height: 1.3;
             opacity: 0;
@@ -67,34 +71,34 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
           }
           .ob-click-ripple {
             position: fixed;
-            width: 16px;
-            height: 16px;
+            width: 22px;
+            height: 22px;
             border-radius: 50%;
             pointer-events: none !important;
             z-index: 2147483646 !important;
-            border: 2px solid #00f0ff;
-            background: radial-gradient(circle, rgba(0, 240, 255, 0.35) 0%, rgba(0, 240, 255, 0) 70%);
-            box-shadow: 0 0 12px #00f0ff, inset 0 0 8px rgba(0, 240, 255, 0.5);
-            transform: translate(-50%, -50%) scale(0.2);
+            border: 2.5px solid var(--ob-ripple-color, #0b0d12);
+            background: radial-gradient(circle, var(--ob-ripple-glow, rgba(11, 13, 18, 0.25)) 0%, transparent 72%);
+            box-shadow: 0 0 0 2px var(--ob-ripple-halo, rgba(255, 255, 255, 0.9)), 0 0 12px var(--ob-ripple-glow, rgba(11, 13, 18, 0.35));
+            transform: translate(-50%, -50%) scale(0.25);
             opacity: 1;
-            transition: transform 0.38s cubic-bezier(0.1, 0.82, 0.25, 1), opacity 0.38s ease-out;
+            transition: transform 0.52s cubic-bezier(0.1, 0.82, 0.25, 1), opacity 0.52s ease-out;
             will-change: transform, opacity;
           }
           .ob-click-ripple.ob-ripple-expand {
-            transform: translate(-50%, -50%) scale(3.2) !important;
+            transform: translate(-50%, -50%) scale(3.6) !important;
             opacity: 0 !important;
           }
           .ob-cursor-trail {
             position: fixed;
-            width: 7px;
-            height: 7px;
+            width: 6px;
+            height: 6px;
             border-radius: 50%;
             pointer-events: none !important;
             z-index: 2147483645 !important;
-            background: #00f0ff;
-            box-shadow: 0 0 9px rgba(0, 240, 255, 0.85);
+            background: var(--ob-ripple-color, #0b0d12);
+            box-shadow: 0 0 0 1px var(--ob-ripple-halo, rgba(255, 255, 255, 0.65));
             transform: translate(-50%, -50%) scale(1);
-            opacity: 0.7;
+            opacity: 0.55;
             transition: transform 0.3s ease-out, opacity 0.3s ease-out;
             will-change: transform, opacity;
           }
@@ -103,9 +107,9 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
             opacity: 0 !important;
           }
           .ob-element-highlight {
-            outline: 2px solid #00f0ff !important;
+            outline: 2px solid var(--ob-ripple-color, #0b0d12) !important;
             outline-offset: 3px !important;
-            box-shadow: 0 0 14px rgba(0, 240, 255, 0.65) !important;
+            box-shadow: 0 0 0 4px var(--ob-ripple-halo, rgba(255, 255, 255, 0.5)) !important;
             transition: outline 0.15s ease, box-shadow 0.15s ease !important;
           }
         `;
@@ -132,9 +136,8 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
         svg.setAttribute('fill', 'none');
 
         const path = document.createElementNS(svgNs, 'path');
+        path.setAttribute('class', 'ob-cursor-path');
         path.setAttribute('d', 'M3 2L3 18.5L7.2 14.3L11.5 22L13.8 20.7L9.5 13.2L15.5 13.2L3 2Z');
-        path.setAttribute('fill', '#00f0ff');
-        path.setAttribute('stroke', '#06121e');
         path.setAttribute('stroke-width', '1.8');
         path.setAttribute('stroke-linejoin', 'round');
 
@@ -154,7 +157,86 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
       badge = cursor?.querySelector('#__open_browser_cursor_badge') || null;
     } catch (_) {}
 
+    try {
+      const parseRgb = (c) => {
+        const m = String(c || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/i);
+        if (!m) return null;
+        if (m[4] !== undefined && Number(m[4]) === 0) return null;
+        return [Number(m[1]), Number(m[2]), Number(m[3])];
+      };
+      const bgRgb = (document.body && parseRgb(getComputedStyle(document.body).backgroundColor))
+        || (document.documentElement && parseRgb(getComputedStyle(document.documentElement).backgroundColor));
+      const darkPage = bgRgb
+        ? ((0.2126 * bgRgb[0] + 0.7152 * bgRgb[1] + 0.0722 * bgRgb[2]) / 255) < 0.45
+        : Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      const rootStyle = document.documentElement?.style;
+      if (rootStyle) {
+        rootStyle.setProperty('--ob-cursor-fill', darkPage ? '#f8fafc' : '#0b0d12');
+        rootStyle.setProperty('--ob-cursor-stroke', darkPage ? '#0b0d12' : '#ffffff');
+        rootStyle.setProperty('--ob-ripple-color', darkPage ? '#f8fafc' : '#0b0d12');
+        rootStyle.setProperty('--ob-ripple-glow', darkPage ? 'rgba(248, 250, 252, 0.28)' : 'rgba(11, 13, 18, 0.25)');
+        rootStyle.setProperty('--ob-ripple-halo', darkPage ? 'rgba(11, 13, 18, 0.75)' : 'rgba(255, 255, 255, 0.8)');
+        rootStyle.setProperty('--ob-badge-bg', darkPage ? 'rgba(248, 250, 252, 0.95)' : 'rgba(11, 13, 18, 0.94)');
+        rootStyle.setProperty('--ob-badge-fg', darkPage ? '#0b0d12' : '#f8fafc');
+        rootStyle.setProperty('--ob-badge-border', darkPage ? 'rgba(11, 13, 18, 0.28)' : 'rgba(255, 255, 255, 0.24)');
+      }
+    } catch (_) {}
+
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    const waitForScrollSettle = (el, maxWaitMs = 750) => {
+      if (document.hidden) return wait(150);
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        const safetyTimer = setTimeout(finish, maxWaitMs + 50);
+        const startTime = performance.now();
+        let lastScrollX = window.scrollX;
+        let lastScrollY = window.scrollY;
+        const initRect = el ? el.getBoundingClientRect() : null;
+        let lastTop = initRect ? initRect.top : 0;
+        let lastLeft = initRect ? initRect.left : 0;
+        let stableFrames = 0;
+
+        const tick = (now) => {
+          if (settled) return;
+          if (document.hidden || now - startTime >= maxWaitMs) {
+            clearTimeout(safetyTimer);
+            finish();
+            return;
+          }
+          const sx = window.scrollX;
+          const sy = window.scrollY;
+          const rect = el ? el.getBoundingClientRect() : null;
+          const top = rect ? rect.top : 0;
+          const left = rect ? rect.left : 0;
+          const moved = Math.abs(sx - lastScrollX) > 0.5
+            || Math.abs(sy - lastScrollY) > 0.5
+            || Math.abs(top - lastTop) > 0.5
+            || Math.abs(left - lastLeft) > 0.5;
+          lastScrollX = sx;
+          lastScrollY = sy;
+          lastTop = top;
+          lastLeft = left;
+          if (!moved && (now - startTime) >= 80) {
+            stableFrames += 1;
+            if (stableFrames >= 3) {
+              clearTimeout(safetyTimer);
+              finish();
+              return;
+            }
+          } else {
+            stableFrames = 0;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+    };
 
     const state = window.__openBrowserCursorState = window.__openBrowserCursorState || {
       x: null,
@@ -163,7 +245,6 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
     };
 
     const triggerRipple = (x, y) => {
-      if (fast) return;
       try {
         const ripple = document.createElement('div');
         ripple.className = 'ob-click-ripple';
@@ -233,7 +314,7 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
 
       showBadge(badgeText);
 
-      if (dist > 4) {
+      if (!document.hidden && dist > 4) {
         const midX = (startX + targetX) / 2;
         const midY = (startY + targetY) / 2;
         const nx = -dy / dist;
@@ -248,7 +329,22 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
         let lastTrailTime = 0;
 
         await new Promise((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+          };
+          // Safety fallback so rAF suspension in occluded/background windows never hangs actions
+          const safetyTimer = setTimeout(finish, duration + 150);
+
           const stepFrame = (now) => {
+            if (settled) return;
+            if (document.hidden) {
+              clearTimeout(safetyTimer);
+              finish();
+              return;
+            }
             const elapsed = now - startTime;
             const progress = Math.min(1, elapsed / duration);
 
@@ -284,7 +380,8 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
             if (progress < 1) {
               requestAnimationFrame(stepFrame);
             } else {
-              resolve();
+              clearTimeout(safetyTimer);
+              finish();
             }
           };
           requestAnimationFrame(stepFrame);
@@ -317,16 +414,73 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
       return clean.length > 18 ? clean.slice(0, 16) + '…' : clean;
     };
 
+    const isElementVisible = (candidate) => {
+      if (!candidate || !candidate.isConnected) return false;
+      const style = window.getComputedStyle(candidate);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+      const r = candidate.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+
+    const findElementByText = (rawText) => {
+      const needle = String(rawText || '').replace(/\s+/g, ' ').trim();
+      if (!needle) return null;
+      const needleLower = needle.toLowerCase();
+      const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'PATH']);
+      const exactMatches = [];
+      const partialMatches = [];
+      const nodes = document.body ? document.body.querySelectorAll('*') : [];
+      for (const node of nodes) {
+        if (skipTags.has(node.tagName)) continue;
+        if (typeof node.className === 'string' && node.className.includes('ob-')) continue;
+        if (!isElementVisible(node)) continue;
+        const text = (node.innerText ?? node.textContent ?? '').replace(/\s+/g, ' ').trim();
+        if (!text) continue;
+        if (text === needle || text.toLowerCase() === needleLower) {
+          exactMatches.push(node);
+        } else if (text.toLowerCase().includes(needleLower)) {
+          partialMatches.push(node);
+        }
+      }
+      const pickDeepest = (list) => {
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          const candidate = list[i];
+          if (!list.some((other) => other !== candidate && candidate.contains(other))) {
+            return candidate;
+          }
+        }
+        return list[0] || null;
+      };
+      return pickDeepest(exactMatches) || pickDeepest(partialMatches);
+    };
+
     // Execute action with full visual flair
     if (action.type === 'click') {
-      const el = window.__openBrowserAgentRefs?.get(action.ref);
-      if (!el?.isConnected) throw new Error('Elemento no encontrado o desconectado; toma un snapshot nuevo.');
+      const hasCoords = typeof action.x === 'number' && typeof action.y === 'number';
+      let el = null;
+      let resolvedByCoordsOnly = false;
+
+      if (action.ref) {
+        el = window.__openBrowserAgentRefs?.get(action.ref) || null;
+      } else if (action.selector) {
+        const matches = Array.from(document.querySelectorAll(action.selector));
+        el = matches.find(isElementVisible) || matches[0] || null;
+      } else if (action.text) {
+        el = findElementByText(action.text);
+      } else if (hasCoords) {
+        el = document.elementFromPoint(action.x, action.y);
+        resolvedByCoordsOnly = true;
+      }
+
+      if (!el?.isConnected) {
+        throw new Error('Elemento no encontrado o desconectado; verifica el ref, selector, texto o coordenadas.');
+      }
 
       const rect = el.getBoundingClientRect();
       const isOffscreen = rect.top < 0 || rect.bottom > window.innerHeight || rect.left < 0 || rect.right > window.innerWidth;
-      if (isOffscreen) {
+      if (isOffscreen && !resolvedByCoordsOnly) {
         el.scrollIntoView({ behavior: fast ? 'auto' : 'smooth', block: 'center', inline: 'nearest' });
-        if (!fast) await wait(120);
+        if (!fast) await waitForScrollSettle(el);
       }
 
       // If el contains a specific text element (like .chapter-item-headtitle, title, or inner text container),
@@ -334,34 +488,46 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
       let targetForClick = el;
       let targetRect = el.getBoundingClientRect();
 
-      const textChild = el.querySelector('.chapter-item-headtitle, [class*="headtitle"], [class*="title"], [class*="name"], [class*="label"], span, strong, b, h1, h2, h3, h4, h5, h6');
-      if (textChild) {
-        const tr = textChild.getBoundingClientRect();
-        if (tr.width > 0 && tr.height > 0) {
-          targetForClick = textChild;
-          targetRect = tr;
-        }
-      } else {
-        try {
-          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null, false);
-          let node;
-          while ((node = walker.nextNode())) {
-            if (node.textContent && node.textContent.trim().length > 0) {
-              const range = document.createRange();
-              range.selectNodeContents(node);
-              const rr = range.getBoundingClientRect();
-              if (rr.width > 0 && rr.height > 0) {
-                targetRect = rr;
-                break;
+      if (!hasCoords) {
+        const textChild = el.querySelector('.chapter-item-headtitle, [class*="headtitle"], [class*="title"], [class*="name"], [class*="label"], span, strong, b, h1, h2, h3, h4, h5, h6');
+        if (textChild) {
+          const tr = textChild.getBoundingClientRect();
+          if (tr.width > 0 && tr.height > 0) {
+            targetForClick = textChild;
+            targetRect = tr;
+          }
+        } else {
+          try {
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null, false);
+            let node;
+            while ((node = walker.nextNode())) {
+              if (node.textContent && node.textContent.trim().length > 0) {
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                const rr = range.getBoundingClientRect();
+                if (rr.width > 0 && rr.height > 0) {
+                  targetRect = rr;
+                  break;
+                }
               }
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
       }
 
-      const x = Math.max(4, Math.min(window.innerWidth - 8, targetRect.left + targetRect.width / 2));
-      const y = Math.max(4, Math.min(window.innerHeight - 8, targetRect.top + targetRect.height / 2));
-      const label = getElementLabel(targetForClick) || getElementLabel(el) || action.ref;
+      const rawX = resolvedByCoordsOnly
+        ? action.x
+        : hasCoords
+          ? targetRect.left + action.x
+          : targetRect.left + targetRect.width / 2;
+      const rawY = resolvedByCoordsOnly
+        ? action.y
+        : hasCoords
+          ? targetRect.top + action.y
+          : targetRect.top + targetRect.height / 2;
+      const x = Math.max(4, Math.min(window.innerWidth - 8, rawX));
+      const y = Math.max(4, Math.min(window.innerHeight - 8, rawY));
+      const label = getElementLabel(targetForClick) || getElementLabel(el) || action.ref || action.text || action.selector || `${Math.round(x)},${Math.round(y)}`;
 
       await moveCursorTo(x, y, `🖱️ Clic · ${label}`);
 
@@ -371,7 +537,7 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
         await wait(70);
       }
 
-      try { (targetForClick || el).classList.add('ob-element-highlight'); } catch {}
+      try { el.classList.add('ob-element-highlight'); } catch {}
       triggerRipple(x, y);
 
       const anchor = el.tagName === 'A' ? el : el.closest('a');
@@ -380,14 +546,14 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
       }
 
       try {
-        targetForClick.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y }));
-        targetForClick.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y }));
-        targetForClick.click();
+        el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y }));
+        el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y }));
+        if (!hasCoords && el.tagName !== 'CANVAS' && typeof el.click === 'function') {
+          el.click();
+        } else {
+          el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y }));
+        }
       } catch (_) {}
-
-      if (targetForClick !== el) {
-        try { el.click(); } catch {}
-      }
 
       if (!fast && inner) {
         inner.style.transition = 'transform 0.16s cubic-bezier(0.175, 0.885, 0.32, 1.35)';
@@ -397,6 +563,8 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
         inner.style.transform = 'scale(1) rotate(0deg)';
         await wait(50);
         inner.style.transition = '';
+      } else if (!document.hidden) {
+        await wait(85);
       }
 
       try { el.classList.remove('ob-element-highlight'); } catch {}
@@ -416,7 +584,7 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
       const isOffscreen = rect.top < 0 || rect.bottom > window.innerHeight || rect.left < 0 || rect.right > window.innerWidth;
       if (isOffscreen) {
         el.scrollIntoView({ behavior: fast ? 'auto' : 'smooth', block: 'center', inline: 'nearest' });
-        if (!fast) await wait(120);
+        if (!fast) await waitForScrollSettle(el);
       }
 
       const freshRect = el.getBoundingClientRect();
@@ -566,7 +734,7 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
       const isOffscreen = rect.top < 0 || rect.bottom > window.innerHeight || rect.left < 0 || rect.right > window.innerWidth;
       if (isOffscreen) {
         el.scrollIntoView({ behavior: fast ? 'auto' : 'smooth', block: 'center', inline: 'nearest' });
-        if (!fast) await wait(120);
+        if (!fast) await waitForScrollSettle(el);
       }
 
       const freshRect = el.getBoundingClientRect();
@@ -602,7 +770,7 @@ window.__open_browser_action_status = { done: false, ok: false, error: null };
 
       window.scrollBy({ top: dy, left: dx, behavior: fast ? 'auto' : 'smooth' });
 
-      if (!fast) await wait(220);
+      if (!fast) await waitForScrollSettle(null);
       hideBadge();
       scheduleFadeout();
 

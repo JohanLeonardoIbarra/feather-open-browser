@@ -52,7 +52,7 @@ Feather Open Browser ofrece a los agentes un navegador dedicado, mientras mantie
 3. Pega el JSON en la configuración de servidores MCP de tu agente y, si quieres, añade la Skill como `SKILL.md`.
 4. Prueba con una petición como: *«Abre example.com en Feather Open Browser y resume lo que aparece»*.
 
-El MCP está integrado en la propia aplicación: se sirve por HTTP local en `http://127.0.0.1:<puerto>/mcp` y se autentica con el token Bearer que muestra la tuerca. El token cambia en cada arranque de la app, por lo que hay que regenerar la configuración si lo copiaste antes.
+El MCP está integrado en la propia aplicación: se sirve por HTTP local en `http://127.0.0.1:<puerto>/mcp` y se autentica con el token Bearer que muestra la tuerca. El token se guarda localmente (`agent-api.token`) y se reutiliza entre reinicios para que no tengas que reconfigurar tu cliente MCP cada vez que abras la app.
 
 ## Privacidad y uso seguro
 

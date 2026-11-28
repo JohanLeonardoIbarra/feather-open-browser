@@ -19,6 +19,10 @@ if (!window.browser && window.__TAURI__) {
     closeSpace: (spaceId) => invoke('close_space', { spaceId }),
     getApiInfo: () => invoke('get_api_info'),
     getSkillText: () => invoke('get_skill_text'),
+    getActionHistory: () => invoke('get_action_history'),
+    setModalOpen: (open) => invoke('set_modal_open', { open }),
+    setViewportMode: (spaceId, mobile) => invoke('set_viewport_mode', { spaceId, mobile }),
+    togglePipWindow: () => invoke('toggle_pip_window'),
     onState: (callback) => {
       let unlistenFn = null;
       listen('browser:state', (event) => callback(event.payload)).then((unlisten) => {

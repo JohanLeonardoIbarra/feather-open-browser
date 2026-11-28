@@ -1,6 +1,7 @@
 use std::fs::{create_dir_all, remove_file, write};
 #[cfg(unix)]
 use std::fs::{set_permissions, Permissions};
+use std::io::ErrorKind;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -13,6 +14,8 @@ use uuid::Uuid;
 use crate::space_manager::{SpaceManager, SpaceManagerHandle};
 use crate::state::{ApiInfo, ExtractOptions, GetHtmlOptions, SnapshotOptions};
 
+pub const DEFAULT_AGENT_API_PORT: u16 = 19222;
+
 pub struct AgentApiServer {
   pub host: String,
   pub port: u16,
@@ -23,15 +26,15 @@ pub struct AgentApiServer {
 
 impl AgentApiServer {
   pub fn start(manager: SpaceManagerHandle) -> Result<Self, String> {
-    let server = Server::http("127.0.0.1:0").map_err(|e| format!("Error iniciando tiny_http: {}", e))?;
-    let port = server.server_addr().to_ip().map(|a| a.port()).ok_or("No se pudo obtener el puerto local")?;
     let host = "127.0.0.1".to_string();
-    let token = format!("{}{}", Uuid::new_v4().to_string().replace('-', ""), Uuid::new_v4().to_string().replace('-', ""));
+    let start_port = resolve_start_port();
+    let (server, port) = bind_http_server(&host, start_port)?;
 
     let (config_path, legacy_config_path) = determine_config_paths();
     if let Some(parent) = config_path.parent() {
       let _ = create_dir_all(parent);
     }
+    let token = load_or_create_token(&config_path);
 
     let config_content = json!({
       "host": host,
@@ -402,7 +405,7 @@ fn determine_config_paths() -> (PathBuf, Option<PathBuf>) {
 }
 
 #[cfg(target_os = "windows")]
-fn default_config_base_dir() -> PathBuf {
+pub(crate) fn default_config_base_dir() -> PathBuf {
   std::env::var_os("APPDATA")
     .map(PathBuf::from)
     .or_else(|| {
@@ -414,7 +417,7 @@ fn default_config_base_dir() -> PathBuf {
 }
 
 #[cfg(target_os = "macos")]
-fn default_config_base_dir() -> PathBuf {
+pub(crate) fn default_config_base_dir() -> PathBuf {
   std::env::var_os("HOME")
     .map(PathBuf::from)
     .unwrap_or_else(|| PathBuf::from("."))
@@ -423,7 +426,7 @@ fn default_config_base_dir() -> PathBuf {
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn default_config_base_dir() -> PathBuf {
+pub(crate) fn default_config_base_dir() -> PathBuf {
   std::env::var_os("XDG_CONFIG_HOME")
     .map(PathBuf::from)
     .unwrap_or_else(|| {
@@ -494,4 +497,119 @@ fn parse_query_param(url: &str, param: &str) -> Option<String> {
     }
   }
   None
+}
+
+fn resolve_start_port() -> u16 {
+  for key in ["FEATHER_OPEN_BROWSER_PORT", "OPEN_BROWSER_PORT"] {
+    if let Ok(raw) = std::env::var(key) {
+      if let Ok(port) = raw.trim().parse::<u16>() {
+        if port > 0 {
+          return port;
+        }
+      }
+    }
+  }
+  DEFAULT_AGENT_API_PORT
+}
+
+/// Loads a persistent local Bearer token next to `config_path`, or generates
+/// and stores one on first run so MCP clients do not have to re-authenticate.
+fn load_or_create_token(config_path: &std::path::Path) -> String {
+  for key in ["FEATHER_OPEN_BROWSER_TOKEN", "OPEN_BROWSER_TOKEN"] {
+    if let Ok(raw) = std::env::var(key) {
+      let trimmed = raw.trim();
+      if !trimmed.is_empty() {
+        return trimmed.to_string();
+      }
+    }
+  }
+
+  let token_path = config_path.with_file_name("agent-api.token");
+  if let Ok(existing) = std::fs::read_to_string(&token_path) {
+    let trimmed = existing.trim();
+    if !trimmed.is_empty() {
+      return trimmed.to_string();
+    }
+  }
+
+  let generated = format!(
+    "{}{}",
+    Uuid::new_v4().to_string().replace('-', ""),
+    Uuid::new_v4().to_string().replace('-', "")
+  );
+  if write(&token_path, &generated).is_ok() {
+    #[cfg(unix)]
+    let _ = set_permissions(&token_path, Permissions::from_mode(0o600));
+  }
+  generated
+}
+
+/// Binds the local HTTP server starting at `start_port`, incrementing to the
+/// next available port if the current one is already in use or excluded.
+fn bind_http_server(host: &str, start_port: u16) -> Result<(Server, u16), String> {
+  let initial = start_port.max(1);
+  for port in initial..=u16::MAX {
+    let addr = format!("{host}:{port}");
+    match Server::http(&addr) {
+      Ok(server) => {
+        let bound_port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(port);
+        return Ok((server, bound_port));
+      }
+      Err(err) => {
+        let retryable = err
+          .downcast_ref::<std::io::Error>()
+          .is_some_and(|io_err| matches!(io_err.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied));
+        if retryable && port < u16::MAX {
+          continue;
+        }
+        return Err(format!("Error iniciando tiny_http en {addr}: {err}"));
+      }
+    }
+  }
+  Err(format!("No se encontró un puerto disponible desde {initial}"))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::net::TcpListener;
+
+  #[test]
+  fn bind_http_server_uses_requested_port_when_available() {
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let free_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let (server, bound_port) = bind_http_server("127.0.0.1", free_port).unwrap();
+    assert_eq!(bound_port, free_port);
+    drop(server);
+  }
+
+  #[test]
+  fn bind_http_server_increments_when_port_is_occupied() {
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let start_port = occupied.local_addr().unwrap().port();
+    if start_port == u16::MAX {
+      return;
+    }
+
+    let (server, bound_port) = bind_http_server("127.0.0.1", start_port).unwrap();
+    assert!(bound_port > start_port);
+    drop(server);
+    drop(occupied);
+  }
+
+  #[test]
+  fn load_or_create_token_persists_across_calls() {
+    let dir = std::env::temp_dir().join(format!("fob-token-test-{}", Uuid::new_v4()));
+    let _ = create_dir_all(&dir);
+    let config_path = dir.join("agent-api.json");
+
+    let first = load_or_create_token(&config_path);
+    let second = load_or_create_token(&config_path);
+    assert!(!first.is_empty());
+    assert_eq!(first, second);
+
+    let _ = std::fs::remove_dir_all(&dir);
+  }
 }

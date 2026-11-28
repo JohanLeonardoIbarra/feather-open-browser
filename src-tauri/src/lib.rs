@@ -1,5 +1,6 @@
 pub mod agent_api;
 pub mod commands;
+pub mod history;
 pub mod mcp;
 pub mod space_manager;
 pub mod state;
@@ -39,11 +40,25 @@ pub fn run() {
       commands::close_space,
       commands::get_api_info,
       commands::get_skill_text,
+      commands::get_action_history,
+      commands::set_modal_open,
+      commands::set_viewport_mode,
+      commands::toggle_pip_window,
+      commands::focus_main_window,
     ])
     .setup(|app| {
       let handle = app.handle().clone();
       let space_manager: SpaceManagerHandle = Arc::new(Mutex::new(SpaceManager::new(handle.clone())));
       app.manage(space_manager.clone());
+
+      let watchdog_mgr = space_manager.clone();
+      tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+        loop {
+          interval.tick().await;
+          SpaceManager::tick_agent_inactivity(&watchdog_mgr).await;
+        }
+      });
 
       match agent_api::AgentApiServer::start(space_manager.clone()) {
         Ok(server) => {
@@ -56,6 +71,10 @@ pub fn run() {
           let info: Option<state::ApiInfo> = None;
           app.manage(info);
         }
+      }
+
+      if let Some(main_wv) = app.get_webview("main") {
+        space_manager::set_webview_devtools_enabled(&main_wv, false);
       }
 
       if let Some(main_window) = app.get_window("main") {

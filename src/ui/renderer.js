@@ -90,15 +90,71 @@ function renderTabs(space) {
     title.title = tab.url;
     select.append(title);
 
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'tab-close';
-    close.setAttribute('aria-label', 'Cerrar pestaña');
-    close.append(icon('close'));
-    close.addEventListener('click', () => { void window.browser.closeTab(space.id, tab.id); });
-
-    item.append(select, close);
+    item.append(select);
     tabsElement.append(item);
+  }
+}
+
+const deviceBackdrop = document.querySelector('#device-backdrop');
+const deviceFrame = document.querySelector('#device-frame');
+const deviceTopBar = document.querySelector('#device-top-bar');
+const deviceBottomBar = document.querySelector('#device-bottom-bar');
+const deviceLabelEl = document.querySelector('#device-label');
+const viewportToggle = document.querySelector('#viewport-toggle');
+const viewWebButton = document.querySelector('#view-web');
+const viewMobileButton = document.querySelector('#view-mobile');
+
+function renderResponsiveDevice(space, hasActiveSpace) {
+  const mobileVp = hasActiveSpace ? space?.mobileViewport : null;
+  if (viewportToggle) {
+    viewportToggle.hidden = !mobileVp;
+    if (mobileVp) {
+      const isMobileActive = Boolean(space?.viewport);
+      viewWebButton?.classList.toggle('active', !isMobileActive);
+      viewMobileButton?.classList.toggle('active', isMobileActive);
+      if (viewMobileButton) {
+        viewMobileButton.title = mobileVp.deviceName ? `Vista móvil (${mobileVp.deviceName})` : 'Vista móvil';
+      }
+    }
+  }
+
+  const vp = hasActiveSpace ? space?.viewport : null;
+  const active = Boolean(vp);
+  document.documentElement.classList.toggle('has-responsive-viewport', active);
+  document.body.classList.toggle('has-responsive-viewport', active);
+  if (!deviceBackdrop || !deviceFrame) return;
+  if (!active) {
+    deviceBackdrop.hidden = true;
+    return;
+  }
+  const winW = window.innerWidth || 1380;
+  const winH = window.innerHeight || 900;
+  const toolbarH = 76;
+  const topInset = Math.max(0, Math.min(120, vp.topInset || 0));
+  const bottomInset = Math.max(0, Math.min(120, vp.bottomInset || 0));
+  const frameW = Math.max(240, Math.min(winW, vp.width));
+  const availH = Math.max(200, winH - toolbarH - 16);
+  const frameH = Math.max(280, Math.min(availH, vp.height));
+  const frameX = Math.max(0, (winW - frameW) / 2);
+  const frameY = Math.max(0, (winH - toolbarH - frameH) / 2);
+
+  deviceBackdrop.hidden = false;
+  deviceFrame.style.left = `${frameX}px`;
+  deviceFrame.style.top = `${frameY}px`;
+  deviceFrame.style.width = `${frameW}px`;
+  deviceFrame.style.height = `${frameH}px`;
+  if (deviceTopBar) {
+    deviceTopBar.style.height = `${topInset}px`;
+    deviceTopBar.hidden = topInset <= 0;
+  }
+  if (deviceBottomBar) {
+    deviceBottomBar.style.height = `${bottomInset}px`;
+    deviceBottomBar.hidden = bottomInset <= 0;
+  }
+  if (deviceLabelEl) {
+    const name = vp.deviceName ? `${vp.deviceName} · ` : '';
+    const webH = Math.max(160, Math.round(frameH - topInset - bottomInset));
+    deviceLabelEl.textContent = `${name}${Math.round(frameW)}×${webH}`;
   }
 }
 
@@ -109,6 +165,8 @@ function render() {
   const currentTab = activeTab();
   const hasSpaces = state.spaces.length > 0;
   const hasActiveSpace = Boolean(hasSpaces && space);
+
+  renderResponsiveDevice(space, hasActiveSpace);
 
   if (standbyView) {
     standbyView.hidden = hasActiveSpace;
@@ -134,7 +192,10 @@ function render() {
       agentIndicatorLabel.textContent = 'En espera';
     } else if (space?.status === 'working') {
       agentIndicator.className = 'agent-indicator working';
-      agentIndicatorLabel.textContent = 'Agente ejecutando';
+      agentIndicatorLabel.textContent = 'Agente trabajando';
+    } else if (space?.status === 'needs_user') {
+      agentIndicator.className = 'agent-indicator ready';
+      agentIndicatorLabel.textContent = 'Requiere intervención';
     } else {
       agentIndicator.className = 'agent-indicator ready';
       agentIndicatorLabel.textContent = `${state.spaces.length} ${state.spaces.length === 1 ? 'Space activo' : 'Spaces activos'}`;
@@ -171,12 +232,16 @@ window.addEventListener('keydown', (event) => {
 window.browser.onState((nextState) => {
   state = nextState;
   render();
+  if (historyModal && !historyModal.hidden) {
+    void refreshHistory();
+  }
 });
 
 const [initialState, initialApiInfo] = await Promise.all([
   window.browser.getState(),
   window.browser.getApiInfo()
 ]);
+void window.browser.setModalOpen?.(false);
 state = initialState;
 if (apiStatus && initialApiInfo) {
   apiStatus.title = `Servidor local en 127.0.0.1:${initialApiInfo.port}`;
@@ -229,9 +294,17 @@ function selectSettingsTab(name) {
   }
 }
 
+function setOverlayOpenState(isOpen) {
+  document.documentElement.classList.toggle('has-modal-open', isOpen);
+  document.body.classList.toggle('has-modal-open', isOpen);
+  void window.browser.setModalOpen?.(isOpen);
+}
+
 function openSettings() {
   if (!settingsModal) return;
+  closeHistory();
   settingsModal.hidden = false;
+  setOverlayOpenState(true);
   if (mcpConfigElement && !mcpConfigElement.textContent) {
     buildMcpConfig(initialApiInfo);
   }
@@ -256,7 +329,267 @@ function loadSkillText() {
 }
 
 function closeSettings() {
-  if (settingsModal) settingsModal.hidden = true;
+  if (settingsModal && !settingsModal.hidden) {
+    settingsModal.hidden = true;
+    if (!historyModal || historyModal.hidden) {
+      setOverlayOpenState(false);
+    }
+  }
+}
+
+// ── Historial de acciones ─────────────────────────────────────────────────────
+const historyButton = document.querySelector('#history');
+const historyModal = document.querySelector('#history-modal');
+const historySessionsEl = document.querySelector('#history-sessions');
+const historyDetailTitle = document.querySelector('#history-detail-title');
+const historyDetailUrl = document.querySelector('#history-detail-url');
+const historyActionsList = document.querySelector('#history-actions-list');
+const historyScreenshotsEl = document.querySelector('#history-screenshots');
+const historyScreenshotsGrid = document.querySelector('#history-screenshots-grid');
+const copyHistoryButton = document.querySelector('#copy-history-actions');
+const historyLightbox = document.querySelector('#history-lightbox');
+const historyLightboxStage = document.querySelector('#history-lightbox-stage');
+const historyLightboxImg = document.querySelector('#history-lightbox-img');
+const historyLightboxCaption = document.querySelector('#history-lightbox-caption');
+const historyLightboxClose = document.querySelector('#history-lightbox-close');
+const historyZoomOut = document.querySelector('#history-zoom-out');
+const historyZoomReset = document.querySelector('#history-zoom-reset');
+const historyZoomIn = document.querySelector('#history-zoom-in');
+
+let lightboxZoom = null; // null = fit to modal
+let spacePanKey = false;
+let suppressNextImgClick = false;
+
+function applyLightboxZoom() {
+  if (!historyLightboxImg || !historyLightboxStage) return;
+  if (lightboxZoom === null) {
+    historyLightboxStage.classList.remove('is-zoomed');
+    historyLightboxImg.style.width = '';
+    if (historyZoomReset) historyZoomReset.textContent = 'Ajustar';
+    return;
+  }
+  const baseWidth = historyLightboxImg.naturalWidth || historyLightboxImg.clientWidth || 800;
+  historyLightboxStage.classList.add('is-zoomed');
+  historyLightboxImg.style.width = `${Math.round(baseWidth * lightboxZoom)}px`;
+  if (historyZoomReset) historyZoomReset.textContent = `${Math.round(lightboxZoom * 100)}%`;
+}
+
+function stepLightboxZoom(delta) {
+  const current = lightboxZoom ?? 1;
+  const next = Math.max(0.5, Math.min(4, Math.round((current + delta) * 100) / 100));
+  lightboxZoom = next;
+  applyLightboxZoom();
+}
+
+function openHistoryLightbox(shot) {
+  if (!historyLightbox || !historyLightboxImg || !shot?.screenshotDataUrl) return;
+  lightboxZoom = null;
+  historyLightboxImg.src = shot.screenshotDataUrl;
+  applyLightboxZoom();
+  if (historyLightboxCaption) {
+    historyLightboxCaption.textContent = `Captura #${shot.seq}${shot.url ? ` · ${shot.url}` : ''}`;
+  }
+  historyLightbox.hidden = false;
+  historyLightboxClose?.focus();
+}
+
+function closeHistoryLightbox() {
+  lightboxZoom = null;
+  spacePanKey = false;
+  suppressNextImgClick = false;
+  if (historyLightbox) historyLightbox.hidden = true;
+  if (historyLightboxImg) {
+    historyLightboxImg.removeAttribute('src');
+    historyLightboxImg.style.width = '';
+  }
+  historyLightboxStage?.classList.remove('is-zoomed', 'is-space-pan', 'is-panning');
+}
+
+let historySessions = [];
+let selectedHistoryId = null;
+
+function formatActionSummary(action) {
+  const parts = [];
+  if (action.url) parts.push(`url=${action.url}`);
+  if (action.selector) parts.push(`selector=${action.selector}`);
+  if (action.text) parts.push(`text="${action.text}"`);
+  if (action.ref) parts.push(`ref=${action.ref}`);
+  if (typeof action.x === 'number' && typeof action.y === 'number') parts.push(`pos=(${action.x}, ${action.y})`);
+  if (action.value !== undefined) parts.push(`value="${action.value}"`);
+  if (action.key) parts.push(`key=${action.key}`);
+  if (action.until) parts.push(`until=${action.until}`);
+  if (typeof action.ms === 'number') parts.push(`ms=${action.ms}`);
+  if (!action.ok && action.error) parts.push(`error="${action.error}"`);
+  return parts.join(' · ') || '—';
+}
+
+function buildCopyableActionsJson(session) {
+  if (!session) return '';
+  const cleanActions = (session.actions || [])
+    .filter((act) => act.type !== 'screenshot')
+    .map((act) => {
+      const entry = { type: act.type };
+      for (const field of ['url', 'ref', 'selector', 'text', 'x', 'y', 'value', 'key', 'until', 'ms']) {
+        if (act[field] !== undefined && act[field] !== null) {
+          entry[field] = act[field];
+        }
+      }
+      if (act.ok === false && act.error) {
+        entry.error = act.error;
+      }
+      return entry;
+    });
+  return JSON.stringify(cleanActions, null, 2);
+}
+
+function renderHistoryDetail(session) {
+  historyActionsList.textContent = '';
+  historyScreenshotsGrid.textContent = '';
+  if (!session) {
+    historyDetailTitle.textContent = 'Sin sesiones registradas';
+    historyDetailUrl.textContent = '';
+    copyHistoryButton.disabled = true;
+    historyScreenshotsEl.hidden = true;
+    return;
+  }
+
+  historyDetailTitle.textContent = session.name || 'Sesión';
+  historyDetailUrl.textContent = session.lastUrl || session.initialUrl || '';
+  const actions = session.actions || [];
+  const copyableCount = actions.filter((a) => a.type !== 'screenshot').length;
+  copyHistoryButton.disabled = copyableCount === 0;
+
+  if (actions.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'history-empty';
+    empty.textContent = 'Esta sesión aún no tiene acciones registradas.';
+    historyActionsList.append(empty);
+  } else {
+    for (const action of actions) {
+      const row = document.createElement('div');
+      row.className = 'history-action-row';
+      const seq = document.createElement('span');
+      seq.className = 'history-action-seq';
+      seq.textContent = `#${action.seq}`;
+      const badge = document.createElement('span');
+      badge.className = `history-action-type${action.ok === false ? ' is-error' : ''}`;
+      badge.textContent = action.type;
+      const desc = document.createElement('span');
+      desc.className = 'history-action-desc';
+      desc.textContent = formatActionSummary(action);
+      row.append(seq, badge, desc);
+      historyActionsList.append(row);
+    }
+  }
+
+  const shots = actions.filter((a) => a.type === 'screenshot' && a.screenshotDataUrl);
+  if (shots.length > 0) {
+    historyScreenshotsEl.hidden = false;
+    for (const shot of shots) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'history-shot-card';
+      card.title = 'Ver captura ampliada';
+      const img = document.createElement('img');
+      img.src = shot.screenshotDataUrl;
+      img.alt = `Captura #${shot.seq}`;
+      const cap = document.createElement('div');
+      cap.className = 'history-shot-cap';
+      cap.textContent = `#${shot.seq} · ${shot.url || ''}`;
+      card.append(img, cap);
+      card.addEventListener('click', () => openHistoryLightbox(shot));
+      historyScreenshotsGrid.append(card);
+    }
+  } else {
+    historyScreenshotsEl.hidden = true;
+  }
+}
+
+function renderHistorySessions() {
+  historySessionsEl.textContent = '';
+  if (!historySessions.length) {
+    const empty = document.createElement('div');
+    empty.className = 'history-empty';
+    empty.textContent = 'Todavía no hay sesiones en el historial.';
+    historySessionsEl.append(empty);
+    renderHistoryDetail(null);
+    return;
+  }
+
+  if (!selectedHistoryId || !historySessions.some((s) => s.id === selectedHistoryId)) {
+    selectedHistoryId = historySessions[0].id;
+  }
+
+  for (const session of historySessions) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `history-session-item${session.id === selectedHistoryId ? ' active' : ''}`;
+    const nameEl = document.createElement('span');
+    nameEl.className = 'history-session-name';
+    nameEl.textContent = session.name || 'Sesión';
+    const metaEl = document.createElement('span');
+    metaEl.className = 'history-session-meta';
+    const count = (session.actions || []).length;
+    const when = session.updatedAt ? new Date(session.updatedAt).toLocaleTimeString() : '';
+    metaEl.textContent = `${count} acc. · ${when}`;
+    btn.append(nameEl, metaEl);
+    btn.addEventListener('click', () => {
+      selectedHistoryId = session.id;
+      renderHistorySessions();
+    });
+    historySessionsEl.append(btn);
+  }
+
+  const active = historySessions.find((s) => s.id === selectedHistoryId) || historySessions[0];
+  renderHistoryDetail(active);
+}
+
+async function refreshHistory() {
+  if (!historyModal || historyModal.hidden) return;
+  try {
+    historySessions = (await window.browser.getActionHistory?.()) || [];
+  } catch {
+    historySessions = [];
+  }
+  renderHistorySessions();
+}
+
+async function openHistory() {
+  if (!historyModal) return;
+  if (!historyModal.hidden) {
+    closeHistory();
+    return;
+  }
+  closeSettings();
+  historyModal.hidden = false;
+  setOverlayOpenState(true);
+  await refreshHistory();
+  const closeButton = historyModal.querySelector('[data-history-close]');
+  if (closeButton) closeButton.focus();
+}
+
+function closeHistory() {
+  closeHistoryLightbox();
+  if (historyModal && !historyModal.hidden) {
+    historyModal.hidden = true;
+    if (!settingsModal || settingsModal.hidden) {
+      setOverlayOpenState(false);
+    }
+  }
+}
+
+if (historyButton) {
+  historyButton.addEventListener('click', () => { void openHistory(); });
+}
+for (const element of historyModal?.querySelectorAll('[data-history-close]') || []) {
+  element.addEventListener('click', closeHistory);
+}
+if (copyHistoryButton) {
+  copyHistoryButton.addEventListener('click', () => {
+    const active = historySessions.find((s) => s.id === selectedHistoryId);
+    const jsonText = buildCopyableActionsJson(active);
+    void copyText(copyHistoryButton, jsonText, 'Copiar acciones');
+  });
 }
 
 async function copyText(button, text, originalLabel) {
@@ -304,8 +637,138 @@ if (copySkillButton) {
 for (const element of settingsModal?.querySelectorAll('[data-settings-close]') || []) {
   element.addEventListener('click', closeSettings);
 }
+if (historyLightboxClose) {
+  historyLightboxClose.addEventListener('click', closeHistoryLightbox);
+}
+if (historyZoomIn) {
+  historyZoomIn.addEventListener('click', () => stepLightboxZoom(0.25));
+}
+if (historyZoomOut) {
+  historyZoomOut.addEventListener('click', () => stepLightboxZoom(-0.25));
+}
+if (historyZoomReset) {
+  historyZoomReset.addEventListener('click', () => {
+    lightboxZoom = null;
+    applyLightboxZoom();
+  });
+}
+if (historyLightboxImg) {
+  historyLightboxImg.draggable = false;
+  historyLightboxImg.addEventListener('click', () => {
+    if (suppressNextImgClick) {
+      suppressNextImgClick = false;
+      return;
+    }
+    if (spacePanKey) return;
+    lightboxZoom = lightboxZoom === null ? 1.75 : null;
+    applyLightboxZoom();
+  });
+}
+if (historyLightboxStage) {
+  let panActive = false;
+  let panMoved = false;
+  let panStartX = 0;
+  let panStartY = 0;
+  let scrollStartX = 0;
+  let scrollStartY = 0;
+
+  historyLightboxStage.addEventListener('mousedown', (event) => {
+    if (lightboxZoom === null || (!spacePanKey && event.button !== 1)) return;
+    if (event.button !== 0 && event.button !== 1) return;
+    event.preventDefault();
+    panActive = true;
+    panMoved = false;
+    panStartX = event.clientX;
+    panStartY = event.clientY;
+    scrollStartX = historyLightboxStage.scrollLeft;
+    scrollStartY = historyLightboxStage.scrollTop;
+    historyLightboxStage.classList.add('is-panning');
+  });
+
+  window.addEventListener('mousemove', (event) => {
+    if (!panActive) return;
+    const dx = event.clientX - panStartX;
+    const dy = event.clientY - panStartY;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) panMoved = true;
+    historyLightboxStage.scrollLeft = scrollStartX - dx;
+    historyLightboxStage.scrollTop = scrollStartY - dy;
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!panActive) return;
+    if (panMoved) suppressNextImgClick = true;
+    panActive = false;
+    historyLightboxStage.classList.remove('is-panning');
+  });
+
+  historyLightboxStage.addEventListener('wheel', (event) => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    stepLightboxZoom(event.deltaY < 0 ? 0.25 : -0.25);
+  }, { passive: false });
+}
 window.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && settingsModal && !settingsModal.hidden) closeSettings();
+  if (event.code === 'Space' && historyLightbox && !historyLightbox.hidden && lightboxZoom !== null) {
+    event.preventDefault();
+    if (!spacePanKey) {
+      spacePanKey = true;
+      historyLightboxStage?.classList.add('is-space-pan');
+    }
+  }
+});
+window.addEventListener('keyup', (event) => {
+  if (event.code === 'Space' && spacePanKey) {
+    spacePanKey = false;
+    historyLightboxStage?.classList.remove('is-space-pan');
+  }
+});
+if (viewWebButton) {
+  viewWebButton.addEventListener('click', () => {
+    const space = activeSpace();
+    if (space) void window.browser.setViewportMode?.(space.id, false);
+  });
+}
+if (viewMobileButton) {
+  viewMobileButton.addEventListener('click', () => {
+    const space = activeSpace();
+    if (space) void window.browser.setViewportMode?.(space.id, true);
+  });
+}
+window.addEventListener('resize', () => {
+  if (state) renderResponsiveDevice(activeSpace(), Boolean(state.spaces.length > 0 && activeSpace()));
+});
+window.addEventListener('blur', () => {
+  if (spacePanKey) {
+    spacePanKey = false;
+    historyLightboxStage?.classList.remove('is-space-pan', 'is-panning');
+  }
+});
+window.addEventListener('keydown', (event) => {
+  if (tutorialOverlay && !tutorialOverlay.hidden) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeTutorial();
+      return;
+    }
+    if (event.key === 'ArrowRight' || event.key === 'Enter') {
+      event.preventDefault();
+      nextTutorialStep();
+      return;
+    }
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      prevTutorialStep();
+      return;
+    }
+  }
+  if (event.key === 'Escape') {
+    if (historyLightbox && !historyLightbox.hidden) {
+      closeHistoryLightbox();
+      return;
+    }
+    if (settingsModal && !settingsModal.hidden) closeSettings();
+    if (historyModal && !historyModal.hidden) closeHistory();
+  }
 });
 
 /* Controles de ventana (la ventana no tiene decoraciones nativas) */
@@ -314,8 +777,16 @@ function currentWindow() {
   return tauriWindow?.getCurrentWindow?.() ?? tauriWindow?.getCurrent?.();
 }
 const isMac = /Mac|iPod|iPhone|iPad/.test(navigator.platform);
+const isWindows = /Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent);
 if (isMac) {
   document.body.classList.add('is-macos');
+}
+const pipToggleButton = document.querySelector('#pip-toggle');
+if (pipToggleButton) {
+  pipToggleButton.hidden = !isWindows;
+  pipToggleButton.addEventListener('click', () => {
+    void window.browser.togglePipWindow?.();
+  });
 }
 const winMinimize = document.querySelector('#win-minimize');
 const winMaximize = document.querySelector('#win-maximize');
@@ -344,3 +815,175 @@ if (winMaximize) {
 if (winClose) {
   winClose.addEventListener('click', () => { void currentWindow()?.close(); });
 }
+
+// ── Tutorial guiado paso a paso ───────────────────────────────────────────────
+const tutorialTrigger = document.querySelector('#tutorial-trigger');
+const tutorialOverlay = document.querySelector('#tutorial-overlay');
+const tutorialBackdrop = document.querySelector('#tutorial-backdrop');
+const tutorialSpotlight = document.querySelector('#tutorial-spotlight');
+const tutorialPopover = document.querySelector('#tutorial-popover');
+const tutorialArrow = document.querySelector('#tutorial-arrow');
+const tutorialStepBadge = document.querySelector('#tutorial-step-badge');
+const tutorialTitle = document.querySelector('#tutorial-title');
+const tutorialDesc = document.querySelector('#tutorial-desc');
+const tutorialSkip = document.querySelector('#tutorial-skip');
+const tutorialPrev = document.querySelector('#tutorial-prev');
+const tutorialNext = document.querySelector('#tutorial-next');
+
+const TUTORIAL_STORAGE_KEY = 'fob_tutorial_seen';
+let tutorialSteps = [];
+let tutorialIndex = 0;
+
+function collectTutorialSteps() {
+  const rawSteps = [
+    {
+      selector: state.spaces.length > 0 ? '#spaces' : '.brand',
+      title: 'Spaces aislados del agente',
+      desc: 'Cada vez que una IA abre una web, crea un Space temporal y aislado con sus propias cookies y pestañas, sin tocar tu navegador personal.',
+    },
+    {
+      selector: '#agent-indicator',
+      title: 'Estado en tiempo real',
+      desc: 'Muestra si FOB está en espera, si un agente está trabajando (bloqueando la página con su logo) o si requiere tu intervención.',
+    },
+    {
+      selector: '#api-status',
+      title: 'Servidor MCP y API local',
+      desc: 'Indica que el servidor local autenticado está activo y listo para recibir comandos desde Claude, Antigravity, Codex, OpenCode o Kiro.',
+    },
+    {
+      selector: '#pip-toggle',
+      title: 'Mini ventana flotante (PiP)',
+      desc: 'Abre un minireproductor siempre visible encima de tus otras apps para seguir viendo al agente trabajar en tiempo real.',
+    },
+    {
+      selector: '#history',
+      title: 'Historial y capturas',
+      desc: 'Consulta los últimos pasos ejecutados por el agente, inspecciona sus capturas de pantalla y cópialos como código de prueba.',
+    },
+    {
+      selector: '#settings',
+      title: 'Configuración MCP y Skill',
+      desc: 'Aquí obtienes el JSON de conexión MCP (puerto y token) y el archivo SKILL.md para conectar cualquier agente compatible.',
+    },
+    {
+      selector: '#viewport-toggle',
+      title: 'Vista Web / Móvil',
+      desc: 'Cuando un agente simula un teléfono o tablet, puedes alternar entre la vista móvil con marco y la vista de escritorio.',
+    },
+    {
+      selector: '#reload',
+      title: 'Recargar vista activa',
+      desc: 'Refresca manualmente la pestaña del Space activo cuando necesites reiniciar el estado de la página.',
+    },
+    {
+      selector: '#tutorial-trigger',
+      title: 'Guía siempre disponible',
+      desc: 'Puedes volver a abrir este recorrido paso a paso en cualquier momento haciendo clic en este botón.',
+    },
+  ];
+
+  return rawSteps.filter((step) => {
+    const el = document.querySelector(step.selector);
+    if (!el || el.hidden || el.closest('[hidden]')) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+}
+
+function positionTutorialStep() {
+  if (!tutorialOverlay || tutorialOverlay.hidden) return;
+  const step = tutorialSteps[tutorialIndex];
+  const target = step ? document.querySelector(step.selector) : null;
+  if (!target || !tutorialSpotlight || !tutorialPopover || !tutorialArrow) return;
+
+  const rect = target.getBoundingClientRect();
+  const pad = 5;
+  tutorialSpotlight.style.top = `${Math.max(4, rect.top - pad)}px`;
+  tutorialSpotlight.style.left = `${Math.max(4, rect.left - pad)}px`;
+  tutorialSpotlight.style.width = `${rect.width + pad * 2}px`;
+  tutorialSpotlight.style.height = `${rect.height + pad * 2}px`;
+
+  const popRect = tutorialPopover.getBoundingClientRect();
+  const popW = popRect.width || 310;
+  const targetCenterX = rect.left + rect.width / 2;
+  const left = Math.max(12, Math.min(window.innerWidth - popW - 12, targetCenterX - popW / 2));
+  const top = Math.min(window.innerHeight - (popRect.height || 180) - 12, rect.bottom + 14);
+
+  tutorialPopover.style.left = `${left}px`;
+  tutorialPopover.style.top = `${top}px`;
+
+  const arrowLeft = Math.max(16, Math.min(popW - 26, targetCenterX - left - 6));
+  tutorialArrow.style.left = `${arrowLeft}px`;
+}
+
+function renderTutorialStep() {
+  const step = tutorialSteps[tutorialIndex];
+  if (!step) {
+    closeTutorial();
+    return;
+  }
+  if (tutorialStepBadge) tutorialStepBadge.textContent = `Paso ${tutorialIndex + 1} de ${tutorialSteps.length}`;
+  if (tutorialTitle) tutorialTitle.textContent = step.title;
+  if (tutorialDesc) tutorialDesc.textContent = step.desc;
+  if (tutorialPrev) tutorialPrev.disabled = tutorialIndex === 0;
+  if (tutorialNext) {
+    tutorialNext.textContent = tutorialIndex === tutorialSteps.length - 1 ? 'Finalizar ✓' : 'Siguiente →';
+  }
+  requestAnimationFrame(positionTutorialStep);
+}
+
+function startTutorial() {
+  if (!tutorialOverlay) return;
+  closeSettings();
+  closeHistory();
+  tutorialSteps = collectTutorialSteps();
+  if (tutorialSteps.length === 0) return;
+  tutorialIndex = 0;
+  tutorialOverlay.hidden = false;
+  setOverlayOpenState(true);
+  renderTutorialStep();
+}
+
+function closeTutorial() {
+  if (!tutorialOverlay || tutorialOverlay.hidden) return;
+  tutorialOverlay.hidden = true;
+  try { localStorage.setItem(TUTORIAL_STORAGE_KEY, '1'); } catch {}
+  if ((!settingsModal || settingsModal.hidden) && (!historyModal || historyModal.hidden)) {
+    setOverlayOpenState(false);
+  }
+}
+
+function nextTutorialStep() {
+  if (tutorialIndex < tutorialSteps.length - 1) {
+    tutorialIndex += 1;
+    renderTutorialStep();
+  } else {
+    closeTutorial();
+  }
+}
+
+function prevTutorialStep() {
+  if (tutorialIndex > 0) {
+    tutorialIndex -= 1;
+    renderTutorialStep();
+  }
+}
+
+tutorialTrigger?.addEventListener('click', startTutorial);
+tutorialSkip?.addEventListener('click', closeTutorial);
+tutorialBackdrop?.addEventListener('click', closeTutorial);
+tutorialNext?.addEventListener('click', nextTutorialStep);
+tutorialPrev?.addEventListener('click', prevTutorialStep);
+window.addEventListener('resize', () => {
+  if (tutorialOverlay && !tutorialOverlay.hidden) positionTutorialStep();
+});
+
+try {
+  if (!localStorage.getItem(TUTORIAL_STORAGE_KEY)) {
+    setTimeout(() => {
+      if (!settingsModal?.hidden || !historyModal?.hidden) return;
+      startTutorial();
+    }, 550);
+  }
+} catch {}

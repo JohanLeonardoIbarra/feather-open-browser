@@ -42,18 +42,33 @@ To ensure maximum speed, low latency, and zero redundant reasoning turns, follow
     ]
   }
   ```
-- Supported action types: `navigate` (`url`), `click` (`ref`), `fill` (`ref`, `value`), `press` (`key`, optional `ref`), `wait` (`ms`, `until`, `selector`), `back`, `forward`, `reload`, `proceed_unsafe`. Maximum 32 actions per batch.
+- Supported action types: `navigate` (`url`), `click` (`ref`, `selector`, `text`, or `x`/`y`), `fill` (`ref`, `value`), `press` (`key`, optional `ref`), `wait` (`ms`, `until`, `selector`), `back`, `forward`, `reload`, `scroll` (`deltaX`, `deltaY`), `proceed_unsafe`. Maximum 32 actions per batch.
 
-### 4. Structured Tables & Targeted Extraction
+### 4. Canvas, Coordinate Clicks & Non-Button Elements
+- **Canvas & element-relative coordinates**:
+  - **ALWAYS use `x` and `y`** (🛑 **NEVER** use `offsetX` / `offsetY` — they are not part of the schema and will fall back to clicking the center of the element).
+  - When `x` and `y` are combined with `selector` (e.g. `{ "type": "click", "selector": "#canvas-demo", "x": 287, "y": 75 }`), `x` and `y` are **CSS-pixel offsets from the element's top-left corner** (`rect.left + x`, `rect.top + y`).
+  - When `x` and `y` are passed *without* `selector`/`ref`/`text`, they are **viewport coordinates**.
+  - Before clicking inside a `<canvas>`, inspect it with `browser_extract({ spaceId, tabId, selector: "canvas", includeAttributes: true })` (or `browser_screenshot` if it exposes no target attributes) to get exact target rectangles in CSS pixels. Note that `canvas.width` may reflect `devicePixelRatio` scaling, whereas click `x`/`y` are always CSS pixels.
+- **Non-button / non-link elements (`div`, `span`, `p`, Shadow DOM cards, plain text)**:
+  - Use `ref` whenever `browser_snapshot` lists it (including clickable cards or custom `role="button"` elements).
+  - When a target has **no `ref`** (plain `<p>`, `<span>`, `<div>`, custom close icons, or non-standard clickable containers), click it by **`text`** or **`selector`**:
+    ```json
+    { "type": "click", "text": "Exact visible text" }
+    { "type": "click", "selector": ".modal-close" }
+    ```
+  - For modals/drawers (including Shadow DOM modals), if no close `ref` is exposed, target the close selector or use `{ "type": "press", "key": "Escape" }`.
+
+### 5. Structured Tables & Targeted Extraction
 - `browser_snapshot` automatically includes `tables` (`{ headers, rows, totalRows, truncated }`) with interactive refs (`[ref=e13]`) annotated directly on sortable headers and action links inside cells.
 - For large tables or specific DOM sections, use `browser_snapshot` with `selector`, `offset`, `limit`, `maxTableRows`, `tableRowOffset`, or use `browser_extract({ spaceId, tabId, selector, limit, offset })`.
 
-### 5. Scoped HTML & Condition-Based Waits
+### 6. Scoped HTML & Condition-Based Waits
 - Interactive actions (`click`, `fill`, `press`) automatically wait for triggered `fetch` / `XMLHttpRequest` / HTMX updates to settle before taking the snapshot.
 - If a page performs delayed rendering, use `browser_wait({ spaceId, tabId, until: "networkidle" | "domstable" | "load", selector: ".loaded-row" })`.
 - When inspecting markup with `browser_get_html`, scope it with `ref` or `selector`, `maxChars` (default 20000), `offset`, or `textOnly: true`.
 
-### 6. Anti-Loop & Early Stuck Detection (Token-Saver)
+### 7. Anti-Loop & Early Stuck Detection (Token-Saver)
 - 🛑 **Strict Retry Limit (Max 1 Retry)**: If an action does not produce the expected state change, **DO NOT LOOP** repetitive inspect-and-retry cycles.
 - **Ask Promptly Instead of Burning Tokens**: If you get stuck or encounter an error (`navigation.errorCode`), report the current state concisely to the user and ask how they want to proceed.
 
@@ -61,14 +76,16 @@ To ensure maximum speed, low latency, and zero redundant reasoning turns, follow
 
 ## Tool Reference
 
-### Lifecycle
-- `browser_create_space`: Spawn an isolated Space (`{ name, url, ignoreCertErrors? }`). Returns `{ space, tab, navigation, snapshot }`.
+### Lifecycle & Responsive Viewport
+- `browser_create_space`: Spawn an isolated Space (`{ name, url, ignoreCertErrors?, viewport? }`). Returns `{ space, tab, navigation, snapshot }`.
+- `browser_set_viewport`: Simulate a mobile/responsive device (`{ spaceId, width, height, topInset?, bottomInset?, deviceName?, isMobile?, reset? }`). When asked to test on a specific device (e.g., "Poco X7 Pro"), look up its CSS logical resolution and aspect ratio, include `topInset` for the camera cutout/status bar (~28–36px) and `bottomInset` for the Android navigation/action bar (~48px or ~24px gesture bar), and call `browser_set_viewport` (or pass `viewport` to `browser_create_space`).
 - `browser_close_space`: Close a space and clear its browsing data only after user confirmation.
 - `browser_open_tab` / `browser_close_tab` / `browser_tabs` / `browser_spaces`: Manage spaces and tabs.
+- `browser_agent_status`: Set `{ spaceId, state: "working" | "needs_user" | "idle", reason?, agentBrand? }`. Call with `state: "needs_user"` whenever user intervention is needed (e.g., CAPTCHA, login, manual check) or `state: "idle"` when finished to unlock page interaction.
 
 ### Interaction (All return updated snapshot!)
 - `browser_run_actions`: **Preferred**. Batch multiple actions (`fill`, `press`, `click`, `wait`, `navigate`, `proceed_unsafe`) in one call.
-- `browser_click`: Click an element by ref (`e1`, `e2`, ...).
+- `browser_click`: Click an element by ref (`e1`, `e2`, ...), CSS `selector`, visible `text`, or viewport coordinates (`x`, `y`) — including non-standard clickable elements like `div`, `span`, or `p`.
 - `browser_fill`: Set value on text input/textarea.
 - `browser_press`: Send keyboard key (`Enter`, `Tab`, `Escape`, `Backspace`, etc.).
 - `browser_navigate`: Go to an HTTP(S) URL. Returns `{ tab, ok, errorCode, httpStatus, navigation, snapshot }`.
