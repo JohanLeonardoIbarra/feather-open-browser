@@ -696,3 +696,119 @@ body.is-macos .masthead {
     animation: none;
   }
 }
+
+/* Tutorial guiado con spotlight y popups paso a paso */
+.tutorial-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  pointer-events: auto;
+}
+.tutorial-overlay[hidden] { display: none; }
+.tutorial-backdrop {
+  position: fixed;
+  inset: 0;
+  background: transparent;
+}
+.tutorial-spotlight {
+  position: fixed;
+  border-radius: 10px;
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 0 0 9999px rgba(6, 8, 14, 0.74), 0 0 22px rgba(255, 255, 255, 0.22);
+  pointer-events: none;
+  transition: top .22s cubic-bezier(0.22, 1, 0.36, 1), left .22s cubic-bezier(0.22, 1, 0.36, 1), width .22s cubic-bezier(0.22, 1, 0.36, 1), height .22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tutorial-popover {
+  position: fixed;
+  width: 310px;
+  max-width: calc(100vw - 24px);
+  padding: 16px 18px 14px;
+  border-radius: 14px;
+  background: rgba(16, 19, 27, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.65);
+  color: #f8fafc;
+  backdrop-filter: blur(14px);
+  transition: top .22s cubic-bezier(0.22, 1, 0.36, 1), left .22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tutorial-arrow {
+  position: absolute;
+  top: -6px;
+  width: 11px;
+  height: 11px;
+  background: rgba(16, 19, 27, 0.96);
+  border-left: 1px solid rgba(255, 255, 255, 0.2);
+  border-top: 1px solid rgba(255, 255, 255, 0.2);
+  transform: rotate(45deg);
+}
+.tutorial-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.tutorial-step-badge {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: rgba(248, 250, 252, 0.68);
+  background: rgba(255, 255, 255, 0.08);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.tutorial-skip {
+  border: 0;
+  background: transparent;
+  color: rgba(248, 250, 252, 0.56);
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.tutorial-skip:hover { color: #f8fafc; background: rgba(255, 255, 255, 0.08); }
+.tutorial-title {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #ffffff;
+}
+.tutorial-desc {
+  margin: 0 0 14px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: rgba(248, 250, 252, 0.78);
+}
+.tutorial-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.tutorial-btn {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  cursor: pointer;
+  transition: background .15s, border-color .15s, opacity .15s;
+}
+.tutorial-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.tutorial-btn-ghost {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: rgba(248, 250, 252, 0.85);
+}
+.tutorial-btn-ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+}
+.tutorial-btn-primary {
+  background: #f8fafc;
+  color: #0b0d12;
+}
+.tutorial-btn-primary:hover {
+  background: #ffffff;
+}

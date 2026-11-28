@@ -744,6 +744,23 @@ window.addEventListener('blur', () => {
   }
 });
 window.addEventListener('keydown', (event) => {
+  if (tutorialOverlay && !tutorialOverlay.hidden) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeTutorial();
+      return;
+    }
+    if (event.key === 'ArrowRight' || event.key === 'Enter') {
+      event.preventDefault();
+      nextTutorialStep();
+      return;
+    }
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      prevTutorialStep();
+      return;
+    }
+  }
   if (event.key === 'Escape') {
     if (historyLightbox && !historyLightbox.hidden) {
       closeHistoryLightbox();
@@ -798,3 +815,175 @@ if (winMaximize) {
 if (winClose) {
   winClose.addEventListener('click', () => { void currentWindow()?.close(); });
 }
+
+// ── Tutorial guiado paso a paso ───────────────────────────────────────────────
+const tutorialTrigger = document.querySelector('#tutorial-trigger');
+const tutorialOverlay = document.querySelector('#tutorial-overlay');
+const tutorialBackdrop = document.querySelector('#tutorial-backdrop');
+const tutorialSpotlight = document.querySelector('#tutorial-spotlight');
+const tutorialPopover = document.querySelector('#tutorial-popover');
+const tutorialArrow = document.querySelector('#tutorial-arrow');
+const tutorialStepBadge = document.querySelector('#tutorial-step-badge');
+const tutorialTitle = document.querySelector('#tutorial-title');
+const tutorialDesc = document.querySelector('#tutorial-desc');
+const tutorialSkip = document.querySelector('#tutorial-skip');
+const tutorialPrev = document.querySelector('#tutorial-prev');
+const tutorialNext = document.querySelector('#tutorial-next');
+
+const TUTORIAL_STORAGE_KEY = 'fob_tutorial_seen';
+let tutorialSteps = [];
+let tutorialIndex = 0;
+
+function collectTutorialSteps() {
+  const rawSteps = [
+    {
+      selector: state.spaces.length > 0 ? '#spaces' : '.brand',
+      title: 'Spaces aislados del agente',
+      desc: 'Cada vez que una IA abre una web, crea un Space temporal y aislado con sus propias cookies y pestañas, sin tocar tu navegador personal.',
+    },
+    {
+      selector: '#agent-indicator',
+      title: 'Estado en tiempo real',
+      desc: 'Muestra si FOB está en espera, si un agente está trabajando (bloqueando la página con su logo) o si requiere tu intervención.',
+    },
+    {
+      selector: '#api-status',
+      title: 'Servidor MCP y API local',
+      desc: 'Indica que el servidor local autenticado está activo y listo para recibir comandos desde Claude, Antigravity, Codex, OpenCode o Kiro.',
+    },
+    {
+      selector: '#pip-toggle',
+      title: 'Mini ventana flotante (PiP)',
+      desc: 'Abre un minireproductor siempre visible encima de tus otras apps para seguir viendo al agente trabajar en tiempo real.',
+    },
+    {
+      selector: '#history',
+      title: 'Historial y capturas',
+      desc: 'Consulta los últimos pasos ejecutados por el agente, inspecciona sus capturas de pantalla y cópialos como código de prueba.',
+    },
+    {
+      selector: '#settings',
+      title: 'Configuración MCP y Skill',
+      desc: 'Aquí obtienes el JSON de conexión MCP (puerto y token) y el archivo SKILL.md para conectar cualquier agente compatible.',
+    },
+    {
+      selector: '#viewport-toggle',
+      title: 'Vista Web / Móvil',
+      desc: 'Cuando un agente simula un teléfono o tablet, puedes alternar entre la vista móvil con marco y la vista de escritorio.',
+    },
+    {
+      selector: '#reload',
+      title: 'Recargar vista activa',
+      desc: 'Refresca manualmente la pestaña del Space activo cuando necesites reiniciar el estado de la página.',
+    },
+    {
+      selector: '#tutorial-trigger',
+      title: 'Guía siempre disponible',
+      desc: 'Puedes volver a abrir este recorrido paso a paso en cualquier momento haciendo clic en este botón.',
+    },
+  ];
+
+  return rawSteps.filter((step) => {
+    const el = document.querySelector(step.selector);
+    if (!el || el.hidden || el.closest('[hidden]')) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+}
+
+function positionTutorialStep() {
+  if (!tutorialOverlay || tutorialOverlay.hidden) return;
+  const step = tutorialSteps[tutorialIndex];
+  const target = step ? document.querySelector(step.selector) : null;
+  if (!target || !tutorialSpotlight || !tutorialPopover || !tutorialArrow) return;
+
+  const rect = target.getBoundingClientRect();
+  const pad = 5;
+  tutorialSpotlight.style.top = `${Math.max(4, rect.top - pad)}px`;
+  tutorialSpotlight.style.left = `${Math.max(4, rect.left - pad)}px`;
+  tutorialSpotlight.style.width = `${rect.width + pad * 2}px`;
+  tutorialSpotlight.style.height = `${rect.height + pad * 2}px`;
+
+  const popRect = tutorialPopover.getBoundingClientRect();
+  const popW = popRect.width || 310;
+  const targetCenterX = rect.left + rect.width / 2;
+  const left = Math.max(12, Math.min(window.innerWidth - popW - 12, targetCenterX - popW / 2));
+  const top = Math.min(window.innerHeight - (popRect.height || 180) - 12, rect.bottom + 14);
+
+  tutorialPopover.style.left = `${left}px`;
+  tutorialPopover.style.top = `${top}px`;
+
+  const arrowLeft = Math.max(16, Math.min(popW - 26, targetCenterX - left - 6));
+  tutorialArrow.style.left = `${arrowLeft}px`;
+}
+
+function renderTutorialStep() {
+  const step = tutorialSteps[tutorialIndex];
+  if (!step) {
+    closeTutorial();
+    return;
+  }
+  if (tutorialStepBadge) tutorialStepBadge.textContent = `Paso ${tutorialIndex + 1} de ${tutorialSteps.length}`;
+  if (tutorialTitle) tutorialTitle.textContent = step.title;
+  if (tutorialDesc) tutorialDesc.textContent = step.desc;
+  if (tutorialPrev) tutorialPrev.disabled = tutorialIndex === 0;
+  if (tutorialNext) {
+    tutorialNext.textContent = tutorialIndex === tutorialSteps.length - 1 ? 'Finalizar ✓' : 'Siguiente →';
+  }
+  requestAnimationFrame(positionTutorialStep);
+}
+
+function startTutorial() {
+  if (!tutorialOverlay) return;
+  closeSettings();
+  closeHistory();
+  tutorialSteps = collectTutorialSteps();
+  if (tutorialSteps.length === 0) return;
+  tutorialIndex = 0;
+  tutorialOverlay.hidden = false;
+  setOverlayOpenState(true);
+  renderTutorialStep();
+}
+
+function closeTutorial() {
+  if (!tutorialOverlay || tutorialOverlay.hidden) return;
+  tutorialOverlay.hidden = true;
+  try { localStorage.setItem(TUTORIAL_STORAGE_KEY, '1'); } catch {}
+  if ((!settingsModal || settingsModal.hidden) && (!historyModal || historyModal.hidden)) {
+    setOverlayOpenState(false);
+  }
+}
+
+function nextTutorialStep() {
+  if (tutorialIndex < tutorialSteps.length - 1) {
+    tutorialIndex += 1;
+    renderTutorialStep();
+  } else {
+    closeTutorial();
+  }
+}
+
+function prevTutorialStep() {
+  if (tutorialIndex > 0) {
+    tutorialIndex -= 1;
+    renderTutorialStep();
+  }
+}
+
+tutorialTrigger?.addEventListener('click', startTutorial);
+tutorialSkip?.addEventListener('click', closeTutorial);
+tutorialBackdrop?.addEventListener('click', closeTutorial);
+tutorialNext?.addEventListener('click', nextTutorialStep);
+tutorialPrev?.addEventListener('click', prevTutorialStep);
+window.addEventListener('resize', () => {
+  if (tutorialOverlay && !tutorialOverlay.hidden) positionTutorialStep();
+});
+
+try {
+  if (!localStorage.getItem(TUTORIAL_STORAGE_KEY)) {
+    setTimeout(() => {
+      if (!settingsModal?.hidden || !historyModal?.hidden) return;
+      startTutorial();
+    }, 550);
+  }
+} catch {}
