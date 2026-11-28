@@ -177,6 +177,10 @@ pub async fn toggle_pip_window(
     .build()
     .map_err(|e| format!("Error creando mini ventana: {}", e))?;
 
+    if let Some(pip_wv) = app.get_webview("pip") {
+      crate::space_manager::set_webview_devtools_enabled(&pip_wv, false);
+    }
+
     let app_clone = app.clone();
     let mgr_arc = state.inner().clone();
     tauri::async_runtime::spawn(async move {

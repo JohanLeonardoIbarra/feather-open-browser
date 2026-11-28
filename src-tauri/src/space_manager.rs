@@ -502,8 +502,24 @@ pub fn build_agent_lock_script(locked: bool, brand: &str) -> String {
   )
 }
 
+#[cfg(target_os = "windows")]
+pub fn set_webview_devtools_enabled(wv: &tauri::Webview, enabled: bool) {
+  let _ = wv.with_webview(move |platform_wv| unsafe {
+    if let Ok(core) = platform_wv.controller().CoreWebView2() {
+      if let Ok(settings) = core.Settings() {
+        let _ = settings.SetAreDevToolsEnabled(enabled);
+        let _ = settings.SetAreDefaultContextMenusEnabled(enabled);
+      }
+    }
+  });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_webview_devtools_enabled(_wv: &tauri::Webview, _enabled: bool) {}
+
 pub fn sync_lock_overlay_for_webview(app_handle: &AppHandle, label: &str, locked: bool, brand: &str) {
   if let Some(wv) = app_handle.get_webview(label) {
+    set_webview_devtools_enabled(&wv, !locked);
     let script = build_agent_lock_script(locked, brand);
     let _ = wv.eval(&script);
   }

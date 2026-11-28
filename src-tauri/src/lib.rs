@@ -73,6 +73,10 @@ pub fn run() {
         }
       }
 
+      if let Some(main_wv) = app.get_webview("main") {
+        space_manager::set_webview_devtools_enabled(&main_wv, false);
+      }
+
       if let Some(main_window) = app.get_window("main") {
         #[cfg(target_os = "macos")]
         {
