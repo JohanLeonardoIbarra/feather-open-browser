@@ -570,6 +570,7 @@ pub struct SpaceManager {
   pub history: crate::history::ActionHistory,
   pub modal_open: bool,
   pub default_agent_brand: String,
+  pub last_valid_window: std::sync::Mutex<(f64, f64, f64)>,
   #[cfg(target_os = "linux")]
   pub has_active_flag: Arc<std::sync::atomic::AtomicBool>,
   #[cfg(target_os = "linux")]
@@ -587,11 +588,46 @@ impl SpaceManager {
       history: crate::history::ActionHistory::load_default(),
       modal_open: false,
       default_agent_brand: "generic".to_string(),
+      last_valid_window: std::sync::Mutex::new((1380.0, 900.0, 1.0)),
       #[cfg(target_os = "linux")]
       has_active_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
       #[cfg(target_os = "linux")]
       gtk_hook_installed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     }
+  }
+
+  pub fn last_valid_window_metrics(&self) -> (f64, f64, f64) {
+    self
+      .last_valid_window
+      .lock()
+      .map(|g| *g)
+      .unwrap_or((1380.0, 900.0, 1.0))
+  }
+
+  pub fn active_tab_viewport_physical(&self) -> (i32, i32) {
+    let (win_w, win_h, scale) = self.last_valid_window_metrics();
+    let active_viewport = self
+      .active_space_id
+      .as_ref()
+      .and_then(|s_id| self.spaces.get(s_id))
+      .and_then(|s| s.viewport.as_ref());
+
+    let (log_w, log_h) = if let Some(vp) = active_viewport {
+      let top_inset = vp.top_inset.clamp(0.0, 120.0);
+      let bottom_inset = vp.bottom_inset.clamp(0.0, 120.0);
+      let frame_w = vp.width.clamp(240.0, win_w.max(240.0));
+      let avail_h = (win_h - TOOLBAR_HEIGHT - 16.0).max(200.0);
+      let frame_h = vp.height.clamp(280.0, avail_h);
+      let web_h = (frame_h - top_inset - bottom_inset).max(160.0);
+      (frame_w, web_h)
+    } else {
+      (win_w.max(320.0), (win_h - TOOLBAR_HEIGHT).max(200.0))
+    };
+
+    (
+      (log_w * scale).round().max(240.0) as i32,
+      (log_h * scale).round().max(160.0) as i32,
+    )
   }
 
   pub fn set_default_agent_brand(&mut self, raw_brand: &str) {
@@ -724,6 +760,7 @@ impl SpaceManager {
   pub fn emit_state(&self) {
     let state = self.get_state();
     let _ = self.app_handle.emit("browser:state", &state);
+    crate::pip::notify_state_changed();
   }
 
   pub fn layout(&self) {
@@ -734,7 +771,41 @@ impl SpaceManager {
 
     let size = window.inner_size().unwrap_or(tauri::PhysicalSize::new(1380, 900));
     let scale = window.scale_factor().unwrap_or(1.0);
+    let is_minimized = window.is_minimized().unwrap_or(false) || size.width < 100 || size.height < 100;
+
+    let active_label = self
+      .active_space_id
+      .as_ref()
+      .and_then(|s_id| self.spaces.get(s_id))
+      .and_then(|s| {
+        s.active_tab_id
+          .as_ref()
+          .and_then(|tid| s.tabs.iter().find(|t| &t.id == tid))
+          .map(|t| t.label.clone())
+      });
+
+    if is_minimized {
+      // Never squash child webviews to 0x0 when main is minimized; park the active tab off-screen
+      // if PiP is open so WebView2's GPU compositor stays live at full resolution without distortion.
+      let (phys_w, phys_h) = self.active_tab_viewport_physical();
+      crate::pip::sync_minimize_parking(
+        &self.app_handle,
+        true,
+        active_label.as_deref(),
+        phys_w,
+        phys_h,
+      );
+      return;
+    }
+
     let logical = size.to_logical::<f64>(scale);
+    if let Ok(mut g) = self.last_valid_window.lock() {
+      *g = (logical.width, logical.height, scale);
+    }
+
+    // Restore any webview that was parked off-screen while main was minimized
+    crate::pip::sync_minimize_parking(&self.app_handle, false, None, 0, 0);
+
     let content_height = (logical.height - TOOLBAR_HEIGHT).max(0.0) as i32;
 
     let active_viewport = self
@@ -864,21 +935,31 @@ impl SpaceManager {
     }
   }
 
+  pub fn is_valid_portrait_mobile_viewport(vp: &crate::state::ViewportConfig) -> bool {
+    vp.is_mobile
+      && vp.width >= 240.0
+      && vp.width <= 600.0
+      && vp.height >= 400.0
+      && vp.height <= 1200.0
+      && vp.height > vp.width
+  }
+
   pub async fn set_viewport(
     manager_arc: &SpaceManagerHandle,
     space_id: &str,
     viewport: Option<crate::state::ViewportConfig>,
   ) -> Result<SpaceState, String> {
+    let normalized = viewport.filter(Self::is_valid_portrait_mobile_viewport);
     let mut mgr = manager_arc.lock().await;
     let space = mgr.spaces.get_mut(space_id).ok_or("No existe ese Space.")?;
-    space.viewport = viewport.clone();
-    if let Some(ref vp) = viewport {
+    space.viewport = normalized.clone();
+    if let Some(ref vp) = normalized {
       space.mobile_viewport = Some(vp.clone());
     }
     let space_name = space.name.clone();
     let space_state = space.to_state();
 
-    let action_json = match &viewport {
+    let action_json = match &normalized {
       Some(vp) => serde_json::json!({
         "type": "set_viewport",
         "width": vp.width,
@@ -1005,6 +1086,7 @@ impl SpaceManager {
     let mut mgr = manager_arc.lock().await;
     if let Some(space) = mgr.spaces.remove(space_id) {
       for tab in space.tabs {
+        crate::pip::on_webview_closing(&mgr.app_handle, &tab.label);
         if let Some(wv) = mgr.app_handle.get_webview(&tab.label) {
           let _ = wv.close();
         }
@@ -1036,7 +1118,7 @@ impl SpaceManager {
     target_url: Option<String>,
     activate: bool,
   ) -> Result<(TabState, Option<NavigationStatus>), String> {
-    let (app_handle, tab_id, tab_label, url_str, is_about_blank, ignore_cert_errors, space_data_dir) = {
+    let (app_handle, tab_id, tab_label, url_str, is_about_blank, ignore_cert_errors, space_data_dir, fallback_win) = {
       let mgr = manager_arc.lock().await;
       let space = mgr.spaces.get(space_id).ok_or("No existe ese Space.")?;
       let raw_url = target_url.unwrap_or_else(|| "about:blank".to_string());
@@ -1052,6 +1134,7 @@ impl SpaceManager {
         is_blank,
         space.ignore_cert_errors,
         space.data_dir.clone(),
+        mgr.last_valid_window_metrics(),
       )
     };
 
@@ -1061,8 +1144,13 @@ impl SpaceManager {
 
     let size = window.inner_size().unwrap_or(tauri::PhysicalSize::new(1380, 900));
     let scale = window.scale_factor().unwrap_or(1.0);
-    let logical = size.to_logical::<f64>(scale);
-    let content_height = (logical.height - TOOLBAR_HEIGHT).max(0.0);
+    let minimized = window.is_minimized().unwrap_or(false) || size.width < 100 || size.height < 100;
+    let logical = if minimized {
+      LogicalSize::new(fallback_win.0, fallback_win.1)
+    } else {
+      size.to_logical::<f64>(scale)
+    };
+    let content_height = (logical.height - TOOLBAR_HEIGHT).max(200.0);
 
     let webview_url = if is_about_blank {
       WebviewUrl::App("newtab.html".into())
@@ -1078,8 +1166,9 @@ impl SpaceManager {
     let t_id_for_load = tab_id.clone();
     let mgr_weak_load = mgr_weak.clone();
 
+    // Note: intentionally NOT using .auto_resize(), because SpaceManager::layout() manages bounds
+    // directly and tauri-runtime-wry's auto_resize would crush child webviews to 0x0 on minimize.
     let mut builder = WebviewBuilder::new(&tab_label, webview_url)
-      .auto_resize()
       .data_directory(space_data_dir)
       .initialization_script(INIT_DIAGNOSTICS_SCRIPT)
       .on_document_title_changed(move |_wv, title| {
@@ -1227,6 +1316,7 @@ impl SpaceManager {
     let tab_index = space.tabs.iter().position(|t| t.id == tab_id);
     if let Some(idx) = tab_index {
       let tab = space.tabs.remove(idx);
+      crate::pip::on_webview_closing(&app_handle, &tab.label);
       if let Some(wv) = app_handle.get_webview(&tab.label) {
         let _ = wv.close();
       }
@@ -1247,7 +1337,7 @@ impl SpaceManager {
     target: &str,
   ) -> Result<TabState, String> {
     let (tab_state, _nav) =
-      Self::navigate_with_status(manager_arc, space_id, tab_id, target).await?;
+      Self::navigate_internal(manager_arc, space_id, tab_id, target, false).await?;
     Ok(tab_state)
   }
 
@@ -1256,6 +1346,16 @@ impl SpaceManager {
     space_id: &str,
     tab_id: &str,
     target: &str,
+  ) -> Result<(TabState, NavigationStatus), String> {
+    Self::navigate_internal(manager_arc, space_id, tab_id, target, true).await
+  }
+
+  async fn navigate_internal(
+    manager_arc: &SpaceManagerHandle,
+    space_id: &str,
+    tab_id: &str,
+    target: &str,
+    mark_agent: bool,
   ) -> Result<(TabState, NavigationStatus), String> {
     let normalized = normalize_navigation_target(target, true)?;
     let is_about_blank = normalized == "about:blank";
@@ -1278,7 +1378,11 @@ impl SpaceManager {
       }
       let tab_label = tab.label.clone();
       let app_handle = mgr.app_handle.clone();
-      mgr.mark_agent_activity(space_id, None);
+      if mark_agent {
+        mgr.mark_agent_activity(space_id, None);
+      } else {
+        mgr.emit_state();
+      }
       (app_handle, tab_label)
     };
 
@@ -1603,15 +1707,125 @@ impl SpaceManager {
     space_id: &str,
     tab_id: &str,
   ) -> Result<(), String> {
-    let (app_handle, label) = {
-      let mgr = manager_arc.lock().await;
-      let space = mgr.spaces.get(space_id).ok_or("No existe ese Space.")?;
-      let tab = space.tabs.iter().find(|t| t.id == tab_id).ok_or("No existe esa pestaña.")?;
-      (mgr.app_handle.clone(), tab.label.clone())
+    let (app_handle, label, target_url, had_error, is_internal_new_tab) = {
+      let mut mgr = manager_arc.lock().await;
+      let space = mgr.spaces.get_mut(space_id).ok_or("No existe ese Space.")?;
+      let tab = space.tabs.iter_mut().find(|t| t.id == tab_id).ok_or("No existe esa pestaña.")?;
+      let target_url = tab
+        .requested_url
+        .clone()
+        .filter(|u| !u.trim().is_empty() && u != "about:blank")
+        .or_else(|| {
+          if !tab.url.trim().is_empty() && tab.url != "about:blank" {
+            Some(tab.url.clone())
+          } else {
+            None
+          }
+        });
+      let had_error = tab.error_code.is_some();
+      let is_internal = tab.internal_new_tab;
+      if !is_internal {
+        tab.loading = true;
+        tab.error_code = None;
+        tab.http_status = None;
+      }
+      let label = tab.label.clone();
+      let app_handle = mgr.app_handle.clone();
+      mgr.emit_state();
+      (app_handle, label, target_url, had_error, is_internal)
     };
-    if let Some(wv) = app_handle.get_webview(&label) {
-      let _ = wv.reload();
+
+    if is_internal_new_tab {
+      if let Some(wv) = app_handle.get_webview(&label) {
+        let _ = wv.reload();
+      }
+      return Ok(());
     }
+
+    let Some(wv) = app_handle.get_webview(&label) else {
+      return Err("Webview de la pestaña no disponible".into());
+    };
+
+    // If the tab previously rendered a local error view or sits on an internal error/blank URL,
+    // re-navigate cleanly to the target URL instead of reloading the error document.
+    let current_wv_url = wv.url().map(|u| u.to_string()).unwrap_or_default();
+    let needs_full_renavigate = had_error
+      || current_wv_url.is_empty()
+      || current_wv_url == "about:blank"
+      || current_wv_url.starts_with("chrome-error://")
+      || current_wv_url.starts_with("edge-error://")
+      || current_wv_url.starts_with("data:");
+
+    if needs_full_renavigate {
+      if let Some(ref target) = target_url {
+        let _ = Self::navigate_internal(manager_arc, space_id, tab_id, target, false).await?;
+        return Ok(());
+      }
+    }
+
+    // Perform a real cache-bypassing reload on WebView2 via CDP Page.reload (falling back to native Reload)
+    #[cfg(target_os = "windows")]
+    {
+      let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+      let dispatched = wv.with_webview(move |platform_wv| unsafe {
+        if let Ok(core) = platform_wv.controller().CoreWebView2() {
+          let method: Vec<u16> = "Page.reload\0".encode_utf16().collect();
+          let params: Vec<u16> = "{\"ignoreCache\":true}\0".encode_utf16().collect();
+          let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(
+            Box::new(|_, _| Ok(())),
+          );
+          let cdp_ok = core
+            .CallDevToolsProtocolMethod(
+              windows::core::PCWSTR(method.as_ptr()),
+              windows::core::PCWSTR(params.as_ptr()),
+              &handler,
+            )
+            .is_ok();
+          if !cdp_ok {
+            let _ = core.Reload();
+          }
+          let _ = tx.send(true);
+        } else {
+          let _ = tx.send(false);
+        }
+      });
+      if dispatched.is_err() || rx.recv_timeout(std::time::Duration::from_millis(500)).unwrap_or(false) == false {
+        if wv.reload().is_err() {
+          let _ = wv.eval("window.location.reload()");
+        }
+      }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+      if wv.reload().is_err() {
+        let _ = wv.eval("window.location.reload()");
+      }
+    }
+
+    // Safety fallback so the spinner never gets stuck if a page aborts reload (e.g. beforeunload)
+    let mgr_fallback = manager_arc.clone();
+    let sid_owned = space_id.to_string();
+    let tid_owned = tab_id.to_string();
+    let label_owned = label.clone();
+    tauri::async_runtime::spawn(async move {
+      tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+      let mut mgr = mgr_fallback.lock().await;
+      let mut changed = false;
+      if let Some(space) = mgr.spaces.get_mut(&sid_owned) {
+        if let Some(tab) = space.tabs.iter_mut().find(|t| t.id == tid_owned) {
+          if tab.loading {
+            tab.loading = false;
+            changed = true;
+          }
+        }
+      }
+      if changed {
+        crate::pip::notify_tab_navigated(&label_owned);
+        mgr.emit_state();
+      }
+    });
+
     Ok(())
   }
 
@@ -1651,6 +1865,9 @@ impl SpaceManager {
           }
           if !loading && locked {
             sync_lock_overlay_for_webview(&self.app_handle, &tab.label, true, &brand);
+          }
+          if !loading {
+            crate::pip::notify_tab_navigated(&tab.label);
           }
           self.emit_state();
           return;
@@ -2515,352 +2732,77 @@ impl SpaceManager {
     }
   }
 
-  pub async fn capture_pip_frame(
-    manager_arc: &SpaceManagerHandle,
-  ) -> Option<serde_json::Value> {
-    let (app_handle, label, url, status, device_name) = {
-      let mgr = manager_arc.lock().await;
-      let space_id = mgr.active_space_id.as_ref()?;
-      let space = mgr.spaces.get(space_id)?;
-      let tab_id = space.active_tab_id.as_ref()?;
-      let tab = space.tabs.iter().find(|t| &t.id == tab_id)?;
-      let s_state = space.to_state();
-      (
-        mgr.app_handle.clone(),
-        tab.label.clone(),
-        tab.url.clone(),
-        s_state.status,
-        s_state.viewport.and_then(|v| v.device_name),
-      )
-    };
-
-    let wv = app_handle.get_webview(&label)?;
-    let script = r#"
-      JSON.stringify((function() {
-        try {
-          const vw = Math.max(240, Math.min(2560, window.innerWidth || document.documentElement?.clientWidth || 1280));
-          const vh = Math.max(160, Math.min(2000, window.innerHeight || document.documentElement?.clientHeight || 800));
-          const canvas = document.createElement('canvas');
-          canvas.width = vw;
-          canvas.height = vh;
-          const ctx = canvas.getContext('2d');
-          const isTransparent = (c) => !c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)';
-          const htmlBg = document.documentElement ? getComputedStyle(document.documentElement).backgroundColor : '';
-          const bodyBg = document.body ? getComputedStyle(document.body).backgroundColor : '';
-          ctx.fillStyle = !isTransparent(bodyBg) ? bodyBg : (!isTransparent(htmlBg) ? htmlBg : '#ffffff');
-          ctx.fillRect(0, 0, vw, vh);
-          const visible = (el) => {
-            if (!el || el.nodeType !== 1) return false;
-            if (el.id && el.id.startsWith('__open_browser')) return false;
-            const style = getComputedStyle(el);
-            if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
-            const r = el.getBoundingClientRect();
-            return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
-          };
-          const roundRectPath = (x, y, w, h, radius) => {
-            const r = Math.max(0, Math.min(radius || 0, Math.min(w, h) / 2));
-            ctx.beginPath();
-            if (r > 0 && typeof ctx.roundRect === 'function') ctx.roundRect(x, y, w, h, r);
-            else ctx.rect(x, y, w, h);
-          };
-          for (const el of Array.from(document.querySelectorAll('*')).filter(visible)) {
-            const rect = el.getBoundingClientRect();
-            const style = getComputedStyle(el);
-            const radius = parseFloat(style.borderTopLeftRadius) || 0;
-            if (!isTransparent(style.backgroundColor)) {
-              ctx.save();
-              roundRectPath(rect.left, rect.top, rect.width, rect.height, radius);
-              ctx.fillStyle = style.backgroundColor;
-              ctx.fill();
-              ctx.restore();
-            }
-            const bw = Math.max(parseFloat(style.borderTopWidth) || 0, parseFloat(style.borderLeftWidth) || 0);
-            if (bw > 0 && style.borderTopStyle !== 'none') {
-              const bc = style.borderTopColor || style.borderColor;
-              if (!isTransparent(bc)) {
-                ctx.save();
-                roundRectPath(rect.left, rect.top, rect.width, rect.height, radius);
-                ctx.strokeStyle = bc;
-                ctx.lineWidth = Math.max(1, Math.min(4, bw));
-                ctx.stroke();
-                ctx.restore();
-              }
-            }
-            const tag = el.tagName.toLowerCase();
-            if ((tag === 'img' && el.complete && el.naturalWidth > 0) || (tag === 'canvas' && el.width > 0 && el.height > 0)) {
-              try {
-                const t = document.createElement('canvas'); t.width = 1; t.height = 1;
-                t.getContext('2d').drawImage(el, 0, 0, 1, 1); t.toDataURL();
-                ctx.drawImage(el, rect.left, rect.top, rect.width, rect.height);
-              } catch (_) {}
-            } else if (tag === 'input') {
-              const itype = (el.type || 'text').toLowerCase();
-              const accent = (!isTransparent(style.accentColor) && style.accentColor !== 'auto') ? style.accentColor : '#6366f1';
-              if (itype === 'checkbox') {
-                const boxSize = Math.max(10, Math.min(rect.width, rect.height));
-                const bx = rect.left + (rect.width - boxSize) / 2;
-                const by = rect.top + (rect.height - boxSize) / 2;
-                ctx.save();
-                roundRectPath(bx, by, boxSize, boxSize, Math.min(4, boxSize * 0.25));
-                if (el.checked) {
-                  ctx.fillStyle = accent;
-                  ctx.fill();
-                  ctx.strokeStyle = accent;
-                  ctx.lineWidth = 1.5;
-                  ctx.stroke();
-                  ctx.strokeStyle = '#ffffff';
-                  ctx.lineWidth = Math.max(1.8, boxSize * 0.14);
-                  ctx.lineCap = 'round';
-                  ctx.lineJoin = 'round';
-                  ctx.beginPath();
-                  ctx.moveTo(bx + boxSize * 0.22, by + boxSize * 0.52);
-                  ctx.lineTo(bx + boxSize * 0.43, by + boxSize * 0.72);
-                  ctx.lineTo(bx + boxSize * 0.78, by + boxSize * 0.3);
-                  ctx.stroke();
-                } else {
-                  ctx.fillStyle = !isTransparent(style.backgroundColor) ? style.backgroundColor : '#ffffff';
-                  ctx.fill();
-                  ctx.strokeStyle = !isTransparent(style.borderTopColor) ? style.borderTopColor : 'rgba(100, 116, 139, 0.65)';
-                  ctx.lineWidth = 1.5;
-                  ctx.stroke();
-                }
-                ctx.restore();
-              } else if (itype === 'radio') {
-                const rad = Math.max(5, Math.min(rect.width, rect.height) / 2 - 1);
-                const cx = rect.left + rect.width / 2;
-                const cy = rect.top + rect.height / 2;
-                ctx.save();
-                ctx.beginPath();
-                ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-                ctx.fillStyle = !isTransparent(style.backgroundColor) ? style.backgroundColor : '#ffffff';
-                ctx.fill();
-                ctx.strokeStyle = el.checked ? accent : 'rgba(100, 116, 139, 0.65)';
-                ctx.lineWidth = 1.5;
-                ctx.stroke();
-                if (el.checked) {
-                  ctx.beginPath();
-                  ctx.arc(cx, cy, Math.max(2.5, rad * 0.52), 0, Math.PI * 2);
-                  ctx.fillStyle = accent;
-                  ctx.fill();
-                }
-                ctx.restore();
-              } else if (itype === 'color') {
-                ctx.save();
-                roundRectPath(rect.left + 3, rect.top + 3, Math.max(4, rect.width - 6), Math.max(4, rect.height - 6), Math.max(2, radius - 2));
-                ctx.fillStyle = el.value || '#000000';
-                ctx.fill();
-                ctx.restore();
-              } else if (itype !== 'hidden' && itype !== 'range' && itype !== 'file') {
-                const rawVal = el.value || '';
-                const display = itype === 'password' ? '•'.repeat(rawVal.length) : (rawVal || el.placeholder || '');
-                if (display) {
-                  const padL = Math.max(6, parseFloat(style.paddingLeft) || 8);
-                  const padR = Math.max(6, parseFloat(style.paddingRight) || 8);
-                  ctx.save();
-                  roundRectPath(rect.left + 1, rect.top + 1, Math.max(4, rect.width - 2), Math.max(4, rect.height - 2), radius);
-                  ctx.clip();
-                  ctx.font = `${style.fontStyle || 'normal'} ${style.fontWeight || '400'} ${style.fontSize || '14px'} ${style.fontFamily || 'sans-serif'}`;
-                  ctx.fillStyle = rawVal ? (style.color || '#111827') : 'rgba(100, 116, 139, 0.72)';
-                  ctx.textBaseline = 'middle';
-                  ctx.fillText(display, rect.left + padL, rect.top + rect.height / 2, Math.max(10, rect.width - padL - padR));
-                  ctx.restore();
-                }
-              }
-            } else if (tag === 'textarea') {
-              const rawVal = el.value || '';
-              const display = rawVal || el.placeholder || '';
-              if (display) {
-                const padL = Math.max(6, parseFloat(style.paddingLeft) || 8);
-                const padT = Math.max(6, parseFloat(style.paddingTop) || 8);
-                const padR = Math.max(6, parseFloat(style.paddingRight) || 8);
-                const fontSize = parseFloat(style.fontSize) || 14;
-                const lineH = parseFloat(style.lineHeight) || fontSize * 1.35;
-                ctx.save();
-                roundRectPath(rect.left + 1, rect.top + 1, Math.max(4, rect.width - 2), Math.max(4, rect.height - 2), radius);
-                ctx.clip();
-                ctx.font = `${style.fontStyle || 'normal'} ${style.fontWeight || '400'} ${style.fontSize || '14px'} ${style.fontFamily || 'sans-serif'}`;
-                ctx.fillStyle = rawVal ? (style.color || '#111827') : 'rgba(100, 116, 139, 0.72)';
-                ctx.textBaseline = 'top';
-                const maxW = Math.max(10, rect.width - padL - padR);
-                const lines = display.split(/\r?\n/);
-                for (let li = 0; li < lines.length; li++) {
-                  const ly = rect.top + padT + li * lineH;
-                  if (ly > rect.bottom) break;
-                  ctx.fillText(lines[li], rect.left + padL, ly, maxW);
-                }
-                ctx.restore();
-              }
-            } else if (tag === 'select') {
-              const selOpt = el.options && el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
-              const display = selOpt ? (selOpt.text || selOpt.label || '').trim() : (el.value || '');
-              const padL = Math.max(6, parseFloat(style.paddingLeft) || 8);
-              ctx.save();
-              roundRectPath(rect.left + 1, rect.top + 1, Math.max(4, rect.width - 2), Math.max(4, rect.height - 2), radius);
-              ctx.clip();
-              ctx.font = `${style.fontStyle || 'normal'} ${style.fontWeight || '400'} ${style.fontSize || '14px'} ${style.fontFamily || 'sans-serif'}`;
-              ctx.fillStyle = style.color || '#111827';
-              ctx.textBaseline = 'middle';
-              if (display) {
-                ctx.fillText(display, rect.left + padL, rect.top + rect.height / 2, Math.max(10, rect.width - padL - 22));
-              }
-              ctx.fillStyle = 'rgba(100, 116, 139, 0.85)';
-              ctx.fillText('▾', Math.max(rect.left + padL, rect.right - 16), rect.top + rect.height / 2);
-              ctx.restore();
-            }
-          }
-          const rootNode = document.body || document.documentElement;
-          if (rootNode) {
-            const walker = document.createTreeWalker(rootNode, NodeFilter.SHOW_TEXT, null, false);
-            let textNode;
-            const range = document.createRange();
-            while ((textNode = walker.nextNode())) {
-              const raw = textNode.nodeValue;
-              if (!raw || !raw.trim()) continue;
-              const parent = textNode.parentElement;
-              if (!parent || !visible(parent)) continue;
-              const pTag = parent.tagName.toLowerCase();
-              if (pTag === 'script' || pTag === 'style' || pTag === 'noscript' || pTag === 'select' || pTag === 'textarea') continue;
-              const pStyle = getComputedStyle(parent);
-              ctx.save();
-              ctx.font = `${pStyle.fontStyle || 'normal'} ${pStyle.fontWeight || '400'} ${pStyle.fontSize || '14px'} ${pStyle.fontFamily || 'sans-serif'}`;
-              ctx.fillStyle = pStyle.color || '#111827';
-              ctx.textBaseline = 'top';
-              try {
-                range.selectNodeContents(textNode);
-                const rects = range.getClientRects();
-                const clean = raw.replace(/\s+/g, ' ').trim();
-                if (rects.length >= 1) {
-                  const r = rects[0];
-                  if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < vh) {
-                    ctx.fillText(clean, r.left, r.top + 1, r.width + 4);
-                  }
-                }
-              } catch (_) {}
-              ctx.restore();
-            }
-          }
-          // Paint active agent click ripples, glowing cursor, and action badge for PiP visibility
-          const pipFill = getComputedStyle(document.documentElement).getPropertyValue('--ob-cursor-fill').trim() || '#0b0d12';
-          const pipStroke = getComputedStyle(document.documentElement).getPropertyValue('--ob-cursor-stroke').trim() || '#ffffff';
-          for (const ripple of document.querySelectorAll('.ob-click-ripple')) {
-            const rr = ripple.getBoundingClientRect();
-            const rs = getComputedStyle(ripple);
-            if (rr.width > 0 && Number(rs.opacity) > 0.05) {
-              const rx = rr.left + rr.width / 2;
-              const ry = rr.top + rr.height / 2;
-              const rad = Math.max(8, rr.width / 2);
-              ctx.save();
-              ctx.strokeStyle = pipStroke;
-              ctx.lineWidth = 4.5;
-              ctx.beginPath();
-              ctx.arc(rx, ry, rad, 0, Math.PI * 2);
-              ctx.stroke();
-              ctx.strokeStyle = pipFill;
-              ctx.lineWidth = 2.5;
-              ctx.beginPath();
-              ctx.arc(rx, ry, rad, 0, Math.PI * 2);
-              ctx.stroke();
-              ctx.restore();
-            }
-          }
-          const cursorEl = document.getElementById('__open_browser_cursor');
-          if (cursorEl) {
-            const cs = getComputedStyle(cursorEl);
-            const cr = cursorEl.getBoundingClientRect();
-            if (cs.display !== 'none' && Number(cs.opacity) > 0.05) {
-              const cx = cr.left;
-              const cy = cr.top;
-              ctx.save();
-              ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-              ctx.shadowBlur = 8;
-              ctx.fillStyle = pipFill;
-              ctx.strokeStyle = pipStroke;
-              ctx.lineWidth = 2;
-              ctx.beginPath();
-              ctx.moveTo(cx, cy);
-              ctx.lineTo(cx, cy + 18);
-              ctx.lineTo(cx + 5, cy + 13);
-              ctx.lineTo(cx + 12, cy + 12);
-              ctx.closePath();
-              ctx.fill();
-              ctx.stroke();
-              ctx.restore();
-            }
-          }
-          const badgeEl = document.getElementById('__open_browser_cursor_badge');
-          if (badgeEl) {
-            const bs = getComputedStyle(badgeEl);
-            const br = badgeEl.getBoundingClientRect();
-            const bText = (badgeEl.textContent || '').trim();
-            if (bText && bs.display !== 'none' && Number(bs.opacity) > 0.05 && br.width > 0) {
-              ctx.save();
-              roundRectPath(br.left, br.top, br.width, br.height, 8);
-              ctx.fillStyle = pipFill;
-              ctx.fill();
-              ctx.strokeStyle = pipStroke;
-              ctx.lineWidth = 1;
-              ctx.stroke();
-              ctx.font = '600 11px sans-serif';
-              ctx.fillStyle = pipStroke;
-              ctx.textBaseline = 'middle';
-              ctx.fillText(bText, br.left + 8, br.top + br.height / 2, Math.max(20, br.width - 12));
-              ctx.restore();
-            }
-          }
-          return { dataUrl: canvas.toDataURL('image/jpeg', 0.62) };
-        } catch (e) {
-          return { error: String(e) };
-        }
-      })())
-    "#;
-    let val = eval_json_with_timeout(&wv, script, 1200).await.ok()?;
-    let data_url = val.get("dataUrl").and_then(|v| v.as_str())?;
-    Some(serde_json::json!({
-      "dataUrl": data_url,
-      "url": url,
-      "status": status,
-      "deviceName": device_name
-    }))
-  }
-
   pub async fn screenshot(
     manager_arc: &SpaceManagerHandle,
     space_id: &str,
     tab_id: &str,
   ) -> Result<serde_json::Value, String> {
-    let (app_handle, label, tab_url, tab_title, tab_err) = {
+    let (app_handle, label, tab_url, tab_title, tab_err, fallback_log_w, fallback_log_h) = {
       let mgr = manager_arc.lock().await;
       let space = mgr.spaces.get(space_id).ok_or("No existe ese Space.")?;
       let tab = space.tabs.iter().find(|t| t.id == tab_id).ok_or("No existe esa pestaña.")?;
+      let (win_w, win_h, _) = mgr.last_valid_window_metrics();
+      let (fw, fh) = if let Some(ref vp) = space.viewport {
+        (vp.width, (vp.height - vp.top_inset - vp.bottom_inset).max(160.0))
+      } else {
+        (win_w.max(320.0), (win_h - TOOLBAR_HEIGHT).max(200.0))
+      };
       (
         mgr.app_handle.clone(),
         tab.label.clone(),
         tab.url.clone(),
         tab.title.clone(),
         tab.error_code.clone(),
+        fw,
+        fh,
       )
     };
 
     let wv = app_handle.get_webview(&label).ok_or("Webview no disponible")?;
 
-    // Try native WebKitGTK snapshot on Linux first when the webview is visible
-    #[cfg(target_os = "linux")]
+    // Try native GPU-composited compact JPEG capture on Windows (WebView2 CDP) first:
+    // downscaled to <= 800px long edge @ JPEG quality 55 to minimize vision token cost
+    // while preserving WebGL/WASM/Shadow DOM/CSS fidelity.
+    #[cfg(target_os = "windows")]
     {
-      if let Some(native_shot) = capture_linux_webkit_screenshot(&wv).await {
+      if let Some(native_shot) =
+        capture_windows_cdp_screenshot(&wv, fallback_log_w, fallback_log_h).await
+      {
+        if let Some(data_url) = native_shot.get("dataUrl").and_then(|v| v.as_str()) {
+          Self::record_screenshot_history(manager_arc, space_id, &tab_url, data_url).await;
+        }
         return Ok(native_shot);
       }
     }
 
-    // Cross-platform DOM-to-Canvas visual rasterizer (paints real computed styles, boxes, borders, inputs, tables, and text rects)
+    // Try native WebKitGTK compact JPEG snapshot on Linux when the webview is visible
+    #[cfg(target_os = "linux")]
+    {
+      let _ = (fallback_log_w, fallback_log_h);
+      if let Some(native_shot) = capture_linux_webkit_screenshot(&wv).await {
+        if let Some(data_url) = native_shot.get("dataUrl").and_then(|v| v.as_str()) {
+          Self::record_screenshot_history(manager_arc, space_id, &tab_url, data_url).await;
+        }
+        return Ok(native_shot);
+      }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    let _ = (fallback_log_w, fallback_log_h);
+
+    // Cross-platform DOM-to-Canvas visual rasterizer fallback (scaled to <= 800px compact JPEG)
     let script = r#"
       JSON.stringify((function() {
         try {
           const vw = Math.max(320, Math.min(2560, window.innerWidth || document.documentElement?.clientWidth || 1280));
           const vh = Math.max(240, Math.min(2000, window.innerHeight || document.documentElement?.clientHeight || 800));
+          const maxDim = 800;
+          const scale = Math.min(1, maxDim / Math.max(vw, vh));
           const canvas = document.createElement('canvas');
-          canvas.width = vw;
-          canvas.height = vh;
+          canvas.width = Math.max(1, Math.round(vw * scale));
+          canvas.height = Math.max(1, Math.round(vh * scale));
           const ctx = canvas.getContext('2d');
+          ctx.scale(scale, scale);
 
           const isTransparent = (c) => !c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)';
 
@@ -3065,26 +3007,12 @@ impl SpaceManager {
           return { error: String(e) };
         }
       })())
-    "#.replace("__MIME__", "image/png").replace("__QUALITY__", "1.0");
+    "#.replace("__MIME__", "image/jpeg").replace("__QUALITY__", "0.55");
 
     match eval_json_with_timeout(&wv, &script, 6000).await {
       Ok(val) if val.get("base64").and_then(|v| v.as_str()).map_or(false, |s| !s.is_empty()) => {
         if let Some(data_url) = val.get("dataUrl").and_then(|v| v.as_str()) {
-          let mut mgr = manager_arc.lock().await;
-          let space_name = mgr
-            .spaces
-            .get(space_id)
-            .map(|s| s.name.clone())
-            .unwrap_or_else(|| "Agent space".to_string());
-          let mut shot_action = crate::history::action_from_json(
-            &serde_json::json!({ "type": "screenshot" }),
-            Some(&tab_url),
-            true,
-            None,
-          );
-          shot_action.screenshot_data_url = Some(data_url.to_string());
-          mgr.history.record_action(space_id, &space_name, shot_action);
-          mgr.emit_state();
+          Self::record_screenshot_history(manager_arc, space_id, &tab_url, data_url).await;
         }
         Ok(val)
       }
@@ -3104,6 +3032,551 @@ impl SpaceManager {
       }
     }
   }
+
+  async fn record_screenshot_history(
+    manager_arc: &SpaceManagerHandle,
+    space_id: &str,
+    tab_url: &str,
+    data_url: &str,
+  ) {
+    let mut mgr = manager_arc.lock().await;
+    let space_name = mgr
+      .spaces
+      .get(space_id)
+      .map(|s| s.name.clone())
+      .unwrap_or_else(|| "Agent space".to_string());
+    let mut shot_action = crate::history::action_from_json(
+      &serde_json::json!({ "type": "screenshot" }),
+      Some(tab_url),
+      true,
+      None,
+    );
+    shot_action.screenshot_data_url = Some(data_url.to_string());
+    mgr.history.record_action(space_id, &space_name, shot_action);
+    mgr.emit_state();
+  }
+
+  /// Capture a full-resolution lossless HD PNG of the browser view (or entire scrollable page when
+  /// `full_page` is true) and save it directly into `output_dir`. Does not return image bytes to
+  /// avoid spending vision tokens.
+  pub async fn save_hd_screenshot(
+    manager_arc: &SpaceManagerHandle,
+    space_id: &str,
+    tab_id: &str,
+    output_dir: &str,
+    filename: Option<&str>,
+    full_page: bool,
+  ) -> Result<serde_json::Value, String> {
+    let (full_path, safe_file_name) = resolve_hd_screenshot_path(output_dir, filename)?;
+
+    let (app_handle, label, tab_url, tab_title) = {
+      let mgr = manager_arc.lock().await;
+      let space = mgr.spaces.get(space_id).ok_or("No existe ese Space.")?;
+      let tab = space.tabs.iter().find(|t| t.id == tab_id).ok_or("No existe esa pestaña.")?;
+      (
+        mgr.app_handle.clone(),
+        tab.label.clone(),
+        tab.url.clone(),
+        tab.title.clone(),
+      )
+    };
+
+    let wv = app_handle.get_webview(&label).ok_or("Webview no disponible")?;
+
+    // Temporarily hide the agent lock veil so HD deliverables are clean and un-dimmed
+    let _ = eval_js_with_timeout(
+      &wv,
+      "(function(){ const el = document.getElementById('__open_browser_agent_lock'); if (el) { el.dataset.obPrevDisplay = el.style.display || ''; el.style.display = 'none'; } })()",
+      300,
+    )
+    .await;
+    tokio::time::sleep(tokio::time::Duration::from_millis(25)).await;
+
+    let capture_res: Result<(Vec<u8>, u32, u32), String> = async {
+      #[cfg(target_os = "windows")]
+      {
+        if let Some(res) = capture_windows_cdp_hd_png(&wv, full_page).await {
+          return Ok(res);
+        }
+      }
+
+      #[cfg(target_os = "linux")]
+      {
+        let _ = full_page;
+        if let Some(res) = capture_linux_webkit_hd_png(&wv).await {
+          return Ok(res);
+        }
+      }
+
+      #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+      let _ = full_page;
+
+      // Cross-platform fallback: full-resolution lossless PNG via canvas
+      capture_dom_hd_png_fallback(&wv).await
+    }
+    .await;
+
+    // Always restore agent lock veil right away
+    let _ = eval_js_with_timeout(
+      &wv,
+      "(function(){ const el = document.getElementById('__open_browser_agent_lock'); if (el && 'obPrevDisplay' in el.dataset) { el.style.display = el.dataset.obPrevDisplay; delete el.dataset.obPrevDisplay; } })()",
+      300,
+    )
+    .await;
+
+    let (png_bytes, width, height) = capture_res?;
+
+    if let Some(parent) = full_path.parent() {
+      std::fs::create_dir_all(parent)
+        .map_err(|e| format!("No se pudo crear el directorio destino {:?}: {}", parent, e))?;
+    }
+    std::fs::write(&full_path, &png_bytes)
+      .map_err(|e| format!("No se pudo guardar la captura en {:?}: {}", full_path, e))?;
+
+    let saved_path_str = full_path.to_string_lossy().to_string();
+
+    {
+      let mut mgr = manager_arc.lock().await;
+      let space_name = mgr
+        .spaces
+        .get(space_id)
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| "Agent space".to_string());
+      let shot_action = crate::history::action_from_json(
+        &serde_json::json!({ "type": "save_screenshot", "value": saved_path_str }),
+        Some(&tab_url),
+        true,
+        None,
+      );
+      mgr.history.record_action(space_id, &space_name, shot_action);
+      mgr.emit_state();
+    }
+
+    Ok(serde_json::json!({
+      "savedPath": saved_path_str,
+      "fileName": safe_file_name,
+      "width": width,
+      "height": height,
+      "bytes": png_bytes.len(),
+      "mimeType": "image/png",
+      "fullPage": full_page,
+      "url": tab_url,
+      "title": tab_title
+    }))
+  }
+}
+
+static HD_SHOT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn resolve_hd_screenshot_path(
+  output_dir: &str,
+  filename: Option<&str>,
+) -> Result<(PathBuf, String), String> {
+  let trimmed_dir = output_dir.trim();
+  if trimmed_dir.is_empty() {
+    return Err("Se requiere 'outputDir' con una ruta absoluta de directorio.".into());
+  }
+  let dir_path = PathBuf::from(trimmed_dir);
+  if !dir_path.is_absolute() {
+    return Err(format!(
+      "'outputDir' debe ser una ruta absoluta de directorio (recibido: '{trimmed_dir}')."
+    ));
+  }
+  if dir_path.exists() && !dir_path.is_dir() {
+    return Err(format!(
+      "'outputDir' apunta a un archivo existente, no a un directorio: '{trimmed_dir}'."
+    ));
+  }
+
+  let safe_name = match filename.map(str::trim).filter(|s| !s.is_empty()) {
+    Some(raw) => {
+      // Strip any path segments so filename cannot escape outputDir
+      let leaf = raw.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(raw);
+      let stem_raw = leaf
+        .strip_suffix(".png")
+        .or_else(|| leaf.strip_suffix(".PNG"))
+        .unwrap_or(leaf);
+      let cleaned: String = stem_raw
+        .chars()
+        .map(|c| {
+          if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+            '-'
+          } else {
+            c
+          }
+        })
+        .collect();
+      let cleaned = cleaned.trim().trim_matches('.').to_string();
+      if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        let seq = HD_SHOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("capture-{}-{:03}.png", now_ms(), seq)
+      } else {
+        format!("{cleaned}.png")
+      }
+    }
+    None => {
+      let seq = HD_SHOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      format!("capture-{}-{:03}.png", now_ms(), seq)
+    }
+  };
+
+  let full_path = dir_path.join(&safe_name);
+  Ok((full_path, safe_name))
+}
+
+pub fn parse_png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+  if bytes.len() < 24 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
+    return None;
+  }
+  let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+  let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+  Some((w, h))
+}
+
+#[cfg(target_os = "windows")]
+async fn capture_windows_cdp_hd_png(
+  wv: &tauri::Webview,
+  full_page: bool,
+) -> Option<(Vec<u8>, u32, u32)> {
+  use base64::Engine;
+
+  let params = if full_page {
+    let probe = eval_json_with_timeout(
+      wv,
+      "JSON.stringify({ sw: Math.max(document.documentElement?.scrollWidth || 0, window.innerWidth || 1280), sh: Math.max(document.documentElement?.scrollHeight || 0, window.innerHeight || 800), dpr: Math.min(2, Math.max(1, window.devicePixelRatio || 1)) })",
+      500,
+    )
+    .await
+    .ok();
+    let sw = probe
+      .as_ref()
+      .and_then(|v| v.get("sw").and_then(|n| n.as_f64()))
+      .unwrap_or(1280.0)
+      .clamp(240.0, 4096.0);
+    let sh = probe
+      .as_ref()
+      .and_then(|v| v.get("sh").and_then(|n| n.as_f64()))
+      .unwrap_or(800.0)
+      .clamp(160.0, 16384.0);
+    let dpr = probe
+      .as_ref()
+      .and_then(|v| v.get("dpr").and_then(|n| n.as_f64()))
+      .unwrap_or(1.0)
+      .clamp(1.0, 2.0);
+    serde_json::json!({
+      "format": "png",
+      "fromSurface": true,
+      "captureBeyondViewport": true,
+      "clip": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": sw,
+        "height": sh,
+        "scale": dpr
+      }
+    })
+    .to_string()
+  } else {
+    // Full visible browser view at native lossless HiDPI PNG resolution
+    serde_json::json!({
+      "format": "png",
+      "fromSurface": true
+    })
+    .to_string()
+  };
+
+  let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+  let tx_cell = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+  let tx_err = tx_cell.clone();
+
+  let dispatched = wv.with_webview(move |platform_wv| unsafe {
+    let Ok(core) = platform_wv.controller().CoreWebView2() else {
+      if let Ok(mut g) = tx_cell.lock() {
+        if let Some(s) = g.take() {
+          let _ = s.send(None);
+        }
+      }
+      return;
+    };
+    let method: Vec<u16> = "Page.captureScreenshot\0".encode_utf16().collect();
+    let params_w: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
+    let tx_cb = tx_cell.clone();
+    let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+      move |hr, json_str| {
+        let data = if hr.is_ok() {
+          serde_json::from_str::<serde_json::Value>(&json_str)
+            .ok()
+            .and_then(|v| v.get("data").and_then(|d| d.as_str()).map(|s| s.to_string()))
+            .filter(|s| !s.is_empty())
+        } else {
+          None
+        };
+        if let Ok(mut g) = tx_cb.lock() {
+          if let Some(s) = g.take() {
+            let _ = s.send(data);
+          }
+        }
+        Ok(())
+      },
+    ));
+    if core
+      .CallDevToolsProtocolMethod(
+        windows::core::PCWSTR(method.as_ptr()),
+        windows::core::PCWSTR(params_w.as_ptr()),
+        &handler,
+      )
+      .is_err()
+    {
+      if let Ok(mut g) = tx_cell.lock() {
+        if let Some(s) = g.take() {
+          let _ = s.send(None);
+        }
+      }
+    }
+  });
+
+  if dispatched.is_err() {
+    if let Ok(mut g) = tx_err.lock() {
+      let _ = g.take();
+    }
+    return None;
+  }
+
+  let b64 = tokio::time::timeout(tokio::time::Duration::from_millis(8000), rx)
+    .await
+    .ok()?
+    .ok()??;
+  let bytes = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()).ok()?;
+  let (w, h) = parse_png_dimensions(&bytes).unwrap_or((0, 0));
+  if bytes.is_empty() || w == 0 || h == 0 {
+    return None;
+  }
+  Some((bytes, w, h))
+}
+
+#[cfg(target_os = "linux")]
+async fn capture_linux_webkit_hd_png(wv: &tauri::Webview) -> Option<(Vec<u8>, u32, u32)> {
+  use gtk::prelude::WidgetExt;
+  use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
+
+  let (tx, rx) = tokio::sync::oneshot::channel();
+  let tx_cell = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+
+  let _ = wv.with_webview(move |platform_wv| {
+    let inner = platform_wv.inner();
+    if !inner.is_visible() {
+      if let Ok(mut lock) = tx_cell.lock() {
+        if let Some(sender) = lock.take() {
+          let _ = sender.send(None);
+        }
+      }
+      return;
+    }
+    let alloc = inner.allocation();
+    let width = alloc.width().max(1) as u32;
+    let height = alloc.height().max(1) as u32;
+    let tx_cb = tx_cell.clone();
+
+    inner.snapshot(
+      SnapshotRegion::Visible,
+      SnapshotOptions::NONE,
+      None::<&gtk::gio::Cancellable>,
+      move |res| {
+        let payload = match res {
+          Ok(surface) => {
+            if let Some(pixbuf) = gtk::gdk::pixbuf_get_from_surface(&surface, 0, 0, width as i32, height as i32) {
+              pixbuf.save_to_bufferv("png", &[]).ok().filter(|b| !b.is_empty()).map(|b| (b, width, height))
+            } else {
+              None
+            }
+          }
+          Err(_) => None,
+        };
+        if let Ok(mut lock) = tx_cb.lock() {
+          if let Some(sender) = lock.take() {
+            let _ = sender.send(payload);
+          }
+        }
+      },
+    );
+  });
+
+  match tokio::time::timeout(tokio::time::Duration::from_millis(5000), rx).await {
+    Ok(Ok(Some(val))) => Some(val),
+    _ => None,
+  }
+}
+
+async fn capture_dom_hd_png_fallback(wv: &tauri::Webview) -> Result<(Vec<u8>, u32, u32), String> {
+  use base64::Engine;
+
+  let script = r#"
+    JSON.stringify((function() {
+      try {
+        const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+        const vw = Math.max(320, Math.min(2560, window.innerWidth || document.documentElement?.clientWidth || 1280));
+        const vh = Math.max(240, Math.min(2000, window.innerHeight || document.documentElement?.clientHeight || 800));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(vw * dpr);
+        canvas.height = Math.round(vh * dpr);
+        const ctx = canvas.getContext('2d');
+        ctx.scale(dpr, dpr);
+        const isTransparent = (c) => !c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)';
+        const htmlBg = document.documentElement ? getComputedStyle(document.documentElement).backgroundColor : '';
+        const bodyBg = document.body ? getComputedStyle(document.body).backgroundColor : '';
+        ctx.fillStyle = !isTransparent(bodyBg) ? bodyBg : (!isTransparent(htmlBg) ? htmlBg : '#ffffff');
+        ctx.fillRect(0, 0, vw, vh);
+        const dataUrl = canvas.toDataURL('image/png', 1.0);
+        return { width: canvas.width, height: canvas.height, base64: dataUrl.split(',')[1] || '' };
+      } catch (e) {
+        return { error: String(e) };
+      }
+    })())
+  "#;
+  let val = eval_json_with_timeout(wv, script, 6000).await?;
+  let b64 = val
+    .get("base64")
+    .and_then(|v| v.as_str())
+    .filter(|s| !s.is_empty())
+    .ok_or_else(|| "No se pudo generar la captura HD.".to_string())?;
+  let bytes = base64::engine::general_purpose::STANDARD
+    .decode(b64.as_bytes())
+    .map_err(|e| format!("Error decodificando PNG HD: {}", e))?;
+  let (w, h) = parse_png_dimensions(&bytes).unwrap_or((
+    val.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+    val.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+  ));
+  Ok((bytes, w, h))
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+const AGENT_SCREENSHOT_MAX_DIM: f64 = 800.0;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+const AGENT_SCREENSHOT_JPEG_QUALITY: u8 = 55;
+
+#[cfg(target_os = "windows")]
+async fn capture_windows_cdp_screenshot(
+  wv: &tauri::Webview,
+  fallback_w: f64,
+  fallback_h: f64,
+) -> Option<serde_json::Value> {
+  // Fast non-blocking probe of viewport size & scroll offset so clip matches what the user/agent sees
+  let probe = eval_json_with_timeout(
+    wv,
+    "JSON.stringify({ w: window.innerWidth || 0, h: window.innerHeight || 0, sx: window.scrollX || 0, sy: window.scrollY || 0 })",
+    300,
+  )
+  .await
+  .ok();
+
+  let vw = probe
+    .as_ref()
+    .and_then(|v| v.get("w").and_then(|n| n.as_f64()))
+    .filter(|&n| n >= 160.0)
+    .unwrap_or(fallback_w.max(320.0));
+  let vh = probe
+    .as_ref()
+    .and_then(|v| v.get("h").and_then(|n| n.as_f64()))
+    .filter(|&n| n >= 120.0)
+    .unwrap_or(fallback_h.max(200.0));
+  let sx = probe
+    .as_ref()
+    .and_then(|v| v.get("sx").and_then(|n| n.as_f64()))
+    .unwrap_or(0.0)
+    .max(0.0);
+  let sy = probe
+    .as_ref()
+    .and_then(|v| v.get("sy").and_then(|n| n.as_f64()))
+    .unwrap_or(0.0)
+    .max(0.0);
+
+  let scale = (AGENT_SCREENSHOT_MAX_DIM / vw.max(vh).max(1.0)).min(1.0);
+  let out_w = (vw * scale).round().max(1.0) as u32;
+  let out_h = (vh * scale).round().max(1.0) as u32;
+
+  let params = serde_json::json!({
+    "format": "jpeg",
+    "quality": AGENT_SCREENSHOT_JPEG_QUALITY,
+    "fromSurface": true,
+    "clip": {
+      "x": sx,
+      "y": sy,
+      "width": vw,
+      "height": vh,
+      "scale": scale
+    }
+  })
+  .to_string();
+
+  let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+  let tx_cell = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+  let tx_err = tx_cell.clone();
+
+  let dispatched = wv.with_webview(move |platform_wv| unsafe {
+    let Ok(core) = platform_wv.controller().CoreWebView2() else {
+      if let Ok(mut g) = tx_cell.lock() {
+        if let Some(s) = g.take() {
+          let _ = s.send(None);
+        }
+      }
+      return;
+    };
+    let method: Vec<u16> = "Page.captureScreenshot\0".encode_utf16().collect();
+    let params_w: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
+    let tx_cb = tx_cell.clone();
+    let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+      move |hr, json_str| {
+        let data = if hr.is_ok() {
+          serde_json::from_str::<serde_json::Value>(&json_str)
+            .ok()
+            .and_then(|v| v.get("data").and_then(|d| d.as_str()).map(|s| s.to_string()))
+            .filter(|s| !s.is_empty())
+        } else {
+          None
+        };
+        if let Ok(mut g) = tx_cb.lock() {
+          if let Some(s) = g.take() {
+            let _ = s.send(data);
+          }
+        }
+        Ok(())
+      },
+    ));
+    if core
+      .CallDevToolsProtocolMethod(
+        windows::core::PCWSTR(method.as_ptr()),
+        windows::core::PCWSTR(params_w.as_ptr()),
+        &handler,
+      )
+      .is_err()
+    {
+      if let Ok(mut g) = tx_cell.lock() {
+        if let Some(s) = g.take() {
+          let _ = s.send(None);
+        }
+      }
+    }
+  });
+
+  if dispatched.is_err() {
+    if let Ok(mut g) = tx_err.lock() {
+      let _ = g.take();
+    }
+    return None;
+  }
+
+  let b64 = tokio::time::timeout(tokio::time::Duration::from_millis(2500), rx)
+    .await
+    .ok()?
+    .ok()??;
+
+  Some(serde_json::json!({
+    "width": out_w,
+    "height": out_h,
+    "mimeType": "image/jpeg",
+    "dataUrl": format!("data:image/jpeg;base64,{}", b64),
+    "base64": b64
+  }))
 }
 
 #[cfg(target_os = "linux")]
@@ -3138,16 +3611,29 @@ async fn capture_linux_webkit_screenshot(wv: &tauri::Webview) -> Option<serde_js
         let payload = match res {
           Ok(surface) => {
             if let Some(pixbuf) = gtk::gdk::pixbuf_get_from_surface(&surface, 0, 0, width as i32, height as i32) {
-              if let Ok(png_bytes) = pixbuf.save_to_bufferv("png", &[]) {
-                if !png_bytes.is_empty() {
-                  let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
-                  Some(serde_json::json!({
-                    "width": width,
-                    "height": height,
-                    "mimeType": "image/png",
-                    "dataUrl": format!("data:image/png;base64,{}", b64),
-                    "base64": b64
-                  }))
+              let scale = (AGENT_SCREENSHOT_MAX_DIM / (width.max(height) as f64)).min(1.0);
+              let out_w = ((width as f64) * scale).round().max(1.0) as u32;
+              let out_h = ((height as f64) * scale).round().max(1.0) as u32;
+              let scaled = if scale < 0.999 {
+                pixbuf.scale_simple(out_w as i32, out_h as i32, gtk::gdk_pixbuf::InterpType::Bilinear)
+              } else {
+                Some(pixbuf)
+              };
+              let quality_str = AGENT_SCREENSHOT_JPEG_QUALITY.to_string();
+              if let Some(pb) = scaled {
+                if let Ok(jpeg_bytes) = pb.save_to_bufferv("jpeg", &[("quality", quality_str.as_str())]) {
+                  if !jpeg_bytes.is_empty() {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes);
+                    Some(serde_json::json!({
+                      "width": out_w,
+                      "height": out_h,
+                      "mimeType": "image/jpeg",
+                      "dataUrl": format!("data:image/jpeg;base64,{}", b64),
+                      "base64": b64
+                    }))
+                  } else {
+                    None
+                  }
                 } else {
                   None
                 }

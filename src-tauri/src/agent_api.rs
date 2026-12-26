@@ -333,6 +333,26 @@ impl AgentApiServer {
                   Ok(val) => { let _ = request.respond(json_response(200, &val)); }
                   Err(err) => { let _ = request.respond(json_response(400, &json!({ "error": err }))); }
                 }
+              } else if operation == "screenshot"
+                && segments.get(6).copied() == Some("save")
+                && request.method() == &Method::Post
+              {
+                let body = read_json_body(&mut request);
+                let output_dir = body.get("outputDir").and_then(|v| v.as_str()).unwrap_or("");
+                let filename = body.get("filename").and_then(|v| v.as_str());
+                let full_page = body.get("fullPage").and_then(|v| v.as_bool()).unwrap_or(false);
+                let res = handle.block_on(SpaceManager::save_hd_screenshot(
+                  &mgr,
+                  &space_id,
+                  &tab_id,
+                  output_dir,
+                  filename,
+                  full_page,
+                ));
+                match res {
+                  Ok(val) => { let _ = request.respond(json_response(200, &val)); }
+                  Err(err) => { let _ = request.respond(json_response(400, &json!({ "error": err }))); }
+                }
               } else if operation == "console" && request.method() == &Method::Get {
                 let limit = parse_query_param(&url, "limit").and_then(|v| v.parse().ok());
                 let res = handle.block_on(SpaceManager::get_console_logs(&mgr, &space_id, &tab_id, limit));

@@ -1,7 +1,8 @@
 const spacesElement = document.querySelector('#spaces');
 const tabsElement = document.querySelector('#tabs');
 const tabsBar = document.querySelector('#tabs-bar');
-const urlText = document.querySelector('#url-text');
+const urlForm = document.querySelector('#url-form');
+const urlInput = document.querySelector('#url-input');
 const apiStatus = document.querySelector('#api-status');
 const agentIndicator = document.querySelector('#agent-indicator');
 const agentIndicatorLabel = document.querySelector('#agent-indicator-label');
@@ -12,7 +13,10 @@ let state = null;
 
 const iconShapes = {
   page: [['path', { d: 'M5 2.75h7l4 4v10.5H5z' }], ['path', { d: 'M12 2.75v4h4M8 11h5M8 14h5' }]],
-  close: [['path', { d: 'm5 5 10 10M15 5 5 15' }]]
+  close: [['path', { d: 'm5 5 10 10M15 5 5 15' }]],
+  copy: [['rect', { x: '7', y: '7', width: '9', height: '9', rx: '1.5' }], ['path', { d: 'M4 13V5.5A1.5 1.5 0 0 1 5.5 4H13' }]],
+  download: [['path', { d: 'M10 3.5v8.5m0 0-3-3m3 3 3-3M4 14.5v1a1.5 1.5 0 0 0 1.5 1.5h9A1.5 1.5 0 0 0 16 15.5v-1' }]],
+  check: [['path', { d: 'm4.5 10.5 3.5 3.5 7.5-8' }]]
 };
 
 function icon(name, className = '') {
@@ -202,30 +206,96 @@ function render() {
     }
   }
 
-  if (urlText) {
-    urlText.textContent = currentTab?.url || (hasSpaces ? 'about:blank' : '');
-    urlText.title = currentTab?.url || '';
+  if (urlInput) {
+    const nextUrl = currentTab?.url || (hasSpaces ? 'about:blank' : '');
+    if (document.activeElement !== urlInput) {
+      urlInput.value = nextUrl;
+    }
+    urlInput.title = nextUrl;
+    urlInput.disabled = !currentTab;
   }
 
   if (reloadButton) {
     reloadButton.disabled = !currentTab;
+    reloadButton.classList.toggle('is-loading', Boolean(currentTab?.loading));
+  }
+}
+
+async function triggerReload() {
+  const space = activeSpace();
+  const tab = activeTab();
+  if (!space || !tab) return;
+  reloadButton?.classList.add('is-loading');
+  try {
+    await window.browser.reload(space.id, tab.id);
+  } catch (err) {
+    console.error('Error recargando pestaña:', err);
+  } finally {
+    window.setTimeout(() => {
+      if (!activeTab()?.loading) {
+        reloadButton?.classList.remove('is-loading');
+      }
+    }, 350);
   }
 }
 
 if (reloadButton) {
   reloadButton.addEventListener('click', () => {
+    void triggerReload();
+  });
+}
+
+if (urlInput) {
+  let selectOnNextMouseUp = false;
+  urlInput.addEventListener('focus', () => {
+    urlInput.select();
+    selectOnNextMouseUp = true;
+  });
+  urlInput.addEventListener('mouseup', (event) => {
+    if (selectOnNextMouseUp) {
+      event.preventDefault();
+      selectOnNextMouseUp = false;
+    }
+  });
+  urlInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      urlInput.value = activeTab()?.url || '';
+      urlForm?.classList.remove('is-error');
+      urlInput.blur();
+    }
+  });
+}
+
+if (urlForm && urlInput) {
+  urlForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
     const space = activeSpace();
     const tab = activeTab();
-    if (space && tab) void window.browser.reload(space.id, tab.id);
+    const raw = urlInput.value.trim();
+    if (!space || !tab || !raw) return;
+    urlForm.classList.remove('is-error');
+    urlInput.blur();
+    try {
+      await window.browser.navigate(space.id, tab.id, raw);
+    } catch (err) {
+      console.error('Error navegando desde la barra de URL:', err);
+      urlForm.classList.add('is-error');
+      window.setTimeout(() => urlForm.classList.remove('is-error'), 1500);
+    }
   });
 }
 
 window.addEventListener('keydown', (event) => {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'r') {
+  if (((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'r') || event.key === 'F5') {
     event.preventDefault();
-    const space = activeSpace();
-    const tab = activeTab();
-    if (space && tab) void window.browser.reload(space.id, tab.id);
+    void triggerReload();
+  } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
+    if (urlInput && !urlInput.disabled) {
+      event.preventDefault();
+      urlInput.focus();
+      urlInput.select();
+    }
   }
 });
 
@@ -352,13 +422,112 @@ const historyLightboxStage = document.querySelector('#history-lightbox-stage');
 const historyLightboxImg = document.querySelector('#history-lightbox-img');
 const historyLightboxCaption = document.querySelector('#history-lightbox-caption');
 const historyLightboxClose = document.querySelector('#history-lightbox-close');
+const historyCopyImage = document.querySelector('#history-copy-image');
+const historyDownloadImage = document.querySelector('#history-download-image');
 const historyZoomOut = document.querySelector('#history-zoom-out');
 const historyZoomReset = document.querySelector('#history-zoom-reset');
 const historyZoomIn = document.querySelector('#history-zoom-in');
 
 let lightboxZoom = null; // null = fit to modal
+let currentLightboxShot = null;
 let spacePanKey = false;
 let suppressNextImgClick = false;
+
+function buildHistoryShotFilename(shot) {
+  const session = historySessions.find((s) => s.id === selectedHistoryId);
+  const rawName = (session?.name || 'captura').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'captura';
+  const ext = shot?.screenshotDataUrl?.startsWith('data:image/jpeg') ? 'jpg' : 'png';
+  return `${rawName}-paso-${shot?.seq || 1}.${ext}`;
+}
+
+async function dataUrlToPngBlob(dataUrl) {
+  const img = new Image();
+  img.decoding = 'async';
+  const loaded = new Promise((resolve, reject) => {
+    img.onload = resolve;
+    img.onerror = () => reject(new Error('No se pudo cargar la imagen.'));
+  });
+  img.src = dataUrl;
+  await loaded;
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth || img.width || 1;
+  canvas.height = img.naturalHeight || img.height || 1;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) throw new Error('No se pudo convertir la imagen a PNG.');
+  return blob;
+}
+
+async function copyHistoryShotImage(shot, button, isIconOnly = false) {
+  if (!shot?.screenshotDataUrl) return;
+  const prevText = !isIconOnly && button ? button.textContent : '';
+  try {
+    if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+      throw new Error('Clipboard de imágenes no disponible.');
+    }
+    // Chromium/WebView2 clipboard image write requires image/png (converts JPEG captures cleanly)
+    const pngBlob = await dataUrlToPngBlob(shot.screenshotDataUrl);
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+    if (button) {
+      if (isIconOnly) {
+        button.classList.add('is-done');
+        button.replaceChildren(icon('check'));
+        window.setTimeout(() => {
+          button.classList.remove('is-done');
+          button.replaceChildren(icon('copy'));
+        }, 1500);
+      } else {
+        button.textContent = 'Imagen copiada ✓';
+        window.setTimeout(() => { button.textContent = prevText; }, 1600);
+      }
+    }
+  } catch (err) {
+    console.error('Error copiando imagen:', err);
+    if (button && !isIconOnly) {
+      button.textContent = 'Error al copiar';
+      window.setTimeout(() => { button.textContent = prevText; }, 1800);
+    }
+  }
+}
+
+async function downloadHistoryShotImage(shot, button, isIconOnly = false) {
+  if (!shot?.screenshotDataUrl) return;
+  const filename = buildHistoryShotFilename(shot);
+  const prevText = !isIconOnly && button ? button.textContent : '';
+  try {
+    if (window.browser?.saveHistoryImage) {
+      const savedPath = await window.browser.saveHistoryImage(shot.screenshotDataUrl, filename);
+      if (button) {
+        button.title = `Guardada en: ${savedPath}`;
+        if (isIconOnly) {
+          button.classList.add('is-done');
+          button.replaceChildren(icon('check'));
+          window.setTimeout(() => {
+            button.classList.remove('is-done');
+            button.replaceChildren(icon('download'));
+          }, 1600);
+        } else {
+          button.textContent = 'Descargada ✓';
+          window.setTimeout(() => { button.textContent = prevText; }, 1800);
+        }
+      }
+      return;
+    }
+    const link = document.createElement('a');
+    link.href = shot.screenshotDataUrl;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+  } catch (err) {
+    console.error('Error descargando imagen:', err);
+    if (button && !isIconOnly) {
+      button.textContent = 'Error al descargar';
+      window.setTimeout(() => { button.textContent = prevText; }, 1800);
+    }
+  }
+}
 
 function applyLightboxZoom() {
   if (!historyLightboxImg || !historyLightboxStage) return;
@@ -383,6 +552,7 @@ function stepLightboxZoom(delta) {
 
 function openHistoryLightbox(shot) {
   if (!historyLightbox || !historyLightboxImg || !shot?.screenshotDataUrl) return;
+  currentLightboxShot = shot;
   lightboxZoom = null;
   historyLightboxImg.src = shot.screenshotDataUrl;
   applyLightboxZoom();
@@ -394,6 +564,7 @@ function openHistoryLightbox(shot) {
 }
 
 function closeHistoryLightbox() {
+  currentLightboxShot = null;
   lightboxZoom = null;
   spacePanKey = false;
   suppressNextImgClick = false;
@@ -486,18 +657,49 @@ function renderHistoryDetail(session) {
   if (shots.length > 0) {
     historyScreenshotsEl.hidden = false;
     for (const shot of shots) {
-      const card = document.createElement('button');
-      card.type = 'button';
+      const card = document.createElement('div');
       card.className = 'history-shot-card';
-      card.title = 'Ver captura ampliada';
+
+      const preview = document.createElement('button');
+      preview.type = 'button';
+      preview.className = 'history-shot-preview';
+      preview.title = 'Ver captura ampliada';
       const img = document.createElement('img');
       img.src = shot.screenshotDataUrl;
       img.alt = `Captura #${shot.seq}`;
       const cap = document.createElement('div');
       cap.className = 'history-shot-cap';
       cap.textContent = `#${shot.seq} · ${shot.url || ''}`;
-      card.append(img, cap);
-      card.addEventListener('click', () => openHistoryLightbox(shot));
+      preview.append(img, cap);
+      preview.addEventListener('click', () => openHistoryLightbox(shot));
+
+      const shotActions = document.createElement('div');
+      shotActions.className = 'history-shot-actions';
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'history-shot-action';
+      copyBtn.title = 'Copiar imagen al portapapeles';
+      copyBtn.setAttribute('aria-label', `Copiar captura #${shot.seq}`);
+      copyBtn.append(icon('copy'));
+      copyBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void copyHistoryShotImage(shot, copyBtn, true);
+      });
+
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'history-shot-action';
+      dlBtn.title = 'Descargar imagen en Descargas';
+      dlBtn.setAttribute('aria-label', `Descargar captura #${shot.seq}`);
+      dlBtn.append(icon('download'));
+      dlBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void downloadHistoryShotImage(shot, dlBtn, true);
+      });
+
+      shotActions.append(copyBtn, dlBtn);
+      card.append(shotActions, preview);
       historyScreenshotsGrid.append(card);
     }
   } else {
@@ -639,6 +841,16 @@ for (const element of settingsModal?.querySelectorAll('[data-settings-close]') |
 }
 if (historyLightboxClose) {
   historyLightboxClose.addEventListener('click', closeHistoryLightbox);
+}
+if (historyCopyImage) {
+  historyCopyImage.addEventListener('click', () => {
+    if (currentLightboxShot) void copyHistoryShotImage(currentLightboxShot, historyCopyImage, false);
+  });
+}
+if (historyDownloadImage) {
+  historyDownloadImage.addEventListener('click', () => {
+    if (currentLightboxShot) void downloadHistoryShotImage(currentLightboxShot, historyDownloadImage, false);
+  });
 }
 if (historyZoomIn) {
   historyZoomIn.addEventListener('click', () => stepLightboxZoom(0.25));

@@ -1,4 +1,4 @@
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 use crate::history::HistorySession;
 use crate::space_manager::{SpaceManager, SpaceManagerHandle};
 use crate::state::{ApiInfo, BrowserState, SpaceState, TabState};
@@ -136,12 +136,17 @@ pub async fn set_viewport_mode(
 }
 
 #[tauri::command]
-pub async fn focus_main_window(app: AppHandle) -> Result<(), String> {
+pub async fn focus_main_window(
+  app: AppHandle,
+  state: State<'_, SpaceManagerHandle>,
+) -> Result<(), String> {
   if let Some(win) = app.get_webview_window("main") {
     let _ = win.unminimize();
     let _ = win.show();
     let _ = win.set_focus();
   }
+  let mgr = state.lock().await;
+  mgr.layout();
   Ok(())
 }
 
@@ -150,57 +155,88 @@ pub async fn toggle_pip_window(
   app: AppHandle,
   state: State<'_, SpaceManagerHandle>,
 ) -> Result<bool, String> {
-  #[cfg(not(target_os = "windows"))]
-  {
-    let _ = (app, state);
-    return Err("La mini ventana flotante solo está disponible en Windows.".into());
+  let res = crate::pip::toggle(&app, state.inner().clone()).await;
+  if let Err(ref e) = res {
+    log::error!("toggle_pip_window error: {}", e);
+  }
+  res
+}
+
+#[tauri::command]
+pub fn save_history_image(
+  app: AppHandle,
+  data_url: String,
+  suggested_name: Option<String>,
+) -> Result<String, String> {
+  use base64::Engine;
+
+  let trimmed = data_url.trim();
+  let (header, b64) = trimmed
+    .split_once(',')
+    .ok_or_else(|| "Formato de imagen inválido.".to_string())?;
+  if !header.starts_with("data:image/") || !header.contains(";base64") {
+    return Err("Solo se admiten imágenes data URL en base64.".into());
   }
 
-  #[cfg(target_os = "windows")]
-  {
-    if let Some(existing) = app.get_webview_window("pip") {
-      let _ = existing.close();
-      return Ok(false);
-    }
+  let ext = if header.contains("image/jpeg") || header.contains("image/jpg") {
+    "jpg"
+  } else if header.contains("image/webp") {
+    "webp"
+  } else {
+    "png"
+  };
 
-    let pip_win = tauri::WebviewWindowBuilder::new(
-      &app,
-      "pip",
-      tauri::WebviewUrl::App("pip.html".into()),
-    )
-    .title("FOB · Mini vista")
-    .inner_size(400.0, 260.0)
-    .min_inner_size(260.0, 180.0)
-    .decorations(false)
-    .always_on_top(true)
-    .resizable(true)
-    .build()
-    .map_err(|e| format!("Error creando mini ventana: {}", e))?;
+  let bytes = base64::engine::general_purpose::STANDARD
+    .decode(b64.as_bytes())
+    .map_err(|e| format!("Error decodificando la imagen: {}", e))?;
+  if bytes.is_empty() {
+    return Err("La imagen está vacía.".into());
+  }
 
-    if let Some(pip_wv) = app.get_webview("pip") {
-      crate::space_manager::set_webview_devtools_enabled(&pip_wv, false);
-    }
+  let download_dir = app
+    .path()
+    .download_dir()
+    .or_else(|_| app.path().desktop_dir())
+    .unwrap_or_else(|_| std::env::temp_dir());
+  std::fs::create_dir_all(&download_dir)
+    .map_err(|e| format!("No se pudo acceder a la carpeta de descargas: {}", e))?;
 
-    let app_clone = app.clone();
-    let mgr_arc = state.inner().clone();
-    tauri::async_runtime::spawn(async move {
-      loop {
-        if app_clone.get_webview_window("pip").is_none() {
-          break;
-        }
-        let frame_start = tokio::time::Instant::now();
-        let frame = SpaceManager::capture_pip_frame(&mgr_arc).await;
-        let payload = frame.unwrap_or_else(|| serde_json::json!({ "status": "standby" }));
-        let _ = app_clone.emit_to("pip", "pip:frame", payload);
-        let elapsed = frame_start.elapsed();
-        let target_frame = tokio::time::Duration::from_millis(41); // ~24 FPS
-        if elapsed < target_frame {
-          tokio::time::sleep(target_frame - elapsed).await;
-        }
+  let raw_stem = suggested_name
+    .as_deref()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .unwrap_or("captura-fob");
+  let leaf = raw_stem.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(raw_stem);
+  let stem_no_ext = leaf
+    .strip_suffix(".png")
+    .or_else(|| leaf.strip_suffix(".PNG"))
+    .or_else(|| leaf.strip_suffix(".jpg"))
+    .or_else(|| leaf.strip_suffix(".JPG"))
+    .or_else(|| leaf.strip_suffix(".jpeg"))
+    .or_else(|| leaf.strip_suffix(".JPEG"))
+    .or_else(|| leaf.strip_suffix(".webp"))
+    .unwrap_or(leaf);
+  let clean_stem: String = stem_no_ext
+    .chars()
+    .map(|c| {
+      if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+        '-'
+      } else {
+        c
       }
-    });
+    })
+    .collect();
+  let clean_stem = clean_stem.trim().trim_matches('.');
+  let final_stem = if clean_stem.is_empty() { "captura-fob" } else { clean_stem };
 
-    let _ = pip_win.show();
-    Ok(true)
+  let mut target = download_dir.join(format!("{final_stem}.{ext}"));
+  let mut idx = 2u32;
+  while target.exists() && idx < 10_000 {
+    target = download_dir.join(format!("{final_stem} ({idx}).{ext}"));
+    idx += 1;
   }
+
+  std::fs::write(&target, &bytes)
+    .map_err(|e| format!("No se pudo guardar la imagen: {}", e))?;
+  Ok(target.to_string_lossy().to_string())
 }

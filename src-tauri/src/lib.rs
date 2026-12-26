@@ -2,6 +2,7 @@ pub mod agent_api;
 pub mod commands;
 pub mod history;
 pub mod mcp;
+pub mod pip;
 pub mod space_manager;
 pub mod state;
 pub mod visual_agent;
@@ -45,6 +46,7 @@ pub fn run() {
       commands::set_viewport_mode,
       commands::toggle_pip_window,
       commands::focus_main_window,
+      commands::save_history_image,
     ])
     .setup(|app| {
       let handle = app.handle().clone();
@@ -87,14 +89,18 @@ pub fn run() {
         }
 
         let mgr_for_resize = space_manager.clone();
-        main_window.on_window_event(move |event| {
-          if let tauri::WindowEvent::Resized(_) = event {
+        main_window.on_window_event(move |event| match event {
+          tauri::WindowEvent::Resized(_) => {
             let mgr_arc = mgr_for_resize.clone();
             tauri::async_runtime::spawn(async move {
               let mgr = mgr_arc.lock().await;
               mgr.layout();
             });
           }
+          tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+            crate::pip::close();
+          }
+          _ => {}
         });
       }
 

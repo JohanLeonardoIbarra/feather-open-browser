@@ -67,17 +67,27 @@
       </div>
       <div id="tabs-bar" class="tabs-row">
         <div id="tabs" class="tabs" role="tablist" aria-label="Pestañas"></div>
-        <div class="url-display" id="url-display" title="URL activa del agente">
-          <span class="url-lock">
+        <form class="url-display" id="url-form" title="Escribe una URL y presiona Enter">
+          <span class="url-lock" aria-hidden="true">
             <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="8" width="12" height="9" rx="2"/><path d="M7 8V5a3 3 0 0 1 6 0v3"/></svg>
           </span>
-          <span id="url-text" class="url-text">about:blank</span>
-        </div>
+          <input
+            id="url-input"
+            class="url-input"
+            type="text"
+            value="about:blank"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
+            placeholder="Escribe una URL (ej. localhost:3000 o https://...)"
+            aria-label="Dirección URL"
+          />
+        </form>
         <div id="viewport-toggle" class="viewport-toggle" hidden role="group" aria-label="Modo de vista">
           <button id="view-web" class="viewport-btn" type="button">Web</button>
           <button id="view-mobile" class="viewport-btn" type="button">Móvil</button>
         </div>
-        <button id="reload" class="icon-button" type="button" title="Recargar vista" aria-label="Recargar">
+        <button id="reload" class="icon-button" type="button" title="Recargar vista (Ctrl+R)" aria-label="Recargar">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 7a6.5 6.5 0 0 0-11.2-1.5L3 8m0-4v4h4M4 13a6.5 6.5 0 0 0 11.2 1.5L17 12m0 4v-4h-4"/></svg>
         </button>
       </div>
@@ -186,6 +196,8 @@
         <div class="history-lightbox-head">
           <span id="history-lightbox-caption" class="history-lightbox-caption"></span>
           <div class="history-lightbox-controls">
+            <button id="history-copy-image" class="copy-button" type="button" title="Copiar imagen al portapapeles">Copiar imagen</button>
+            <button id="history-download-image" class="copy-button" type="button" title="Descargar imagen en Descargas">Descargar</button>
             <button id="history-zoom-out" class="copy-button history-zoom-btn" type="button" title="Alejar" aria-label="Alejar">−</button>
             <button id="history-zoom-reset" class="copy-button history-zoom-btn" type="button" title="Ajustar a la vista">Ajustar</button>
             <button id="history-zoom-in" class="copy-button history-zoom-btn" type="button" title="Acercar" aria-label="Acercar">+</button>

@@ -23,6 +23,7 @@ if (!window.browser && window.__TAURI__) {
     setModalOpen: (open) => invoke('set_modal_open', { open }),
     setViewportMode: (spaceId, mobile) => invoke('set_viewport_mode', { spaceId, mobile }),
     togglePipWindow: () => invoke('toggle_pip_window'),
+    saveHistoryImage: (dataUrl, suggestedName) => invoke('save_history_image', { dataUrl, suggestedName }),
     onState: (callback) => {
       let unlistenFn = null;
       listen('browser:state', (event) => callback(event.payload)).then((unlisten) => {
