@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Feather Open Browser",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "identifier": "com.featheropenbrowser.desktop",
   "build": {
     "frontendDist": "../src/ui"
